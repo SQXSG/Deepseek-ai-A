@@ -44,7 +44,7 @@ def find_icons(image, items, limit=8):
         if fill < 0.4 or cy < height * 0.12:
             continue
         if any(abs(cx - t["x"]) < (t.get("w", 0) + w) / 2 and abs(cy - t["y"]) < (t.get("h", 0) + h) / 2
-               for t in items):
+               for t in items if len(t["text"]) > 1):  # ✓ 常被誤認成單一字元，不能排除
             continue
         # 圓形按鈕：四個角是空的，中間是滿的
         part = mask[y:y + h, x:x + w]

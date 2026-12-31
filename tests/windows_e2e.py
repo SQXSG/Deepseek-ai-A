@@ -161,5 +161,7 @@ except Exception as e:
     print("::error::E2E failed:", type(e).__name__, plain(e))
     print("log:", plain(app.logbox.get("1.0", "end")))
     print("thoughts:", plain(sorted(thoughts)))
+    if asked:
+        print("last screen:", plain(json.dumps(asked[-1]["screen"])), plain(json.dumps(asked[-1]["clickable"])))
 sys.stdout.flush()
 os._exit(code)
