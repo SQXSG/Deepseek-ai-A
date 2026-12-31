@@ -145,6 +145,12 @@ a = agent(w, [("handback", "x")], formulas=f)
 a.run()
 assert w.did == ["开始探索", ("pos", .9, .9)] and len(a.asked) == 1
 
+# 點了之後畫面慢一拍才變，也要記得住
+import time
+g = b.Formulas()
+watch([S["a"], S["a"], S["a"], S["b"]], {2: [click(.1, .1, time.time())]}, g)
+assert [x["do"] for x in g.of("歲的界園志異")["steps"]] == [{"text": "开始探索"}]
+
 # 戰鬥：記住玩家部署後重播；ESC 之後不記錄
 f = b.Formulas()
 fight = [it("剩余可放置角色8"), it("10")]

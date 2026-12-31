@@ -432,7 +432,7 @@ class Tap:
     def take(self, before=None):
         """取出記錄；before 之後的留到下次。"""
         got = list(self.events)
-        out = [e for e in got if before is None or e["t"] < before]
+        out = [e for e in got if before is None or e["t"] + e.get("dur", 0) < before]
         for e in out:
             self.events.remove(e)
         return out
@@ -657,7 +657,7 @@ class Agent:
 
     # 一般學習：只看，不操作
     def watch(self):
-        tap, items, last = self.new_tap(self.win), [], ""
+        tap, items, last, waiting = self.new_tap(self.win), [], "", []
         self.think("你先玩，我在旁邊看")
         try:
             while True:
@@ -673,7 +673,12 @@ class Agent:
                     if not str(e).startswith("畫面出現"):
                         continue  # 暫時切走視窗，回來後繼續
                     after = []    # 付款相關畫面不記錄
-                events = tap.take(began)
+                waiting += tap.take(began)
+                same = {i["text"] for i in after} == {i["text"] for i in items}
+                if same and waiting and began - waiting[0]["t"] < 4:
+                    self.stop.wait(0.2)
+                    continue  # 已經點了但畫面還沒變，等過場結束再記
+                events, waiting = waiting, []
                 if items and events:
                     last = self.learn_from(items, after, events[0], last)
                 if in_battle(after):
