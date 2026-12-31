@@ -1,44 +1,22 @@
-# DeepSeek 滑鼠鍵盤對接程式
+# 大肥魚
 
-讓本機 Ollama 上的 DeepSeek 透過文字描述，操作滑鼠和鍵盤。每個動作都要你按 `y` 才會執行。
+按一下 `P`，讓本機 DeepSeek（Ollama）操作明日方舟視窗。再按一次就停止。只支援 Windows。
 
-## 下載
+- [下載 ZIP](https://github.com/SQXSG/Deepseek-ai-A/archive/refs/heads/main.zip)
+- [教學網站](https://sqxsg.github.io/Deepseek-ai-A/)
 
-[下載 ZIP](https://github.com/SQXSG/Deepseek-ai-A/archive/refs/heads/main.zip)，解壓縮後在資料夾內開啟終端機。
+## 快速開始
 
-## 需要準備
+1. 安裝 64 位元 Python 3.10 到 3.13，以及 [Ollama](https://ollama.com/download)。
+2. 執行 `ollama pull deepseek-r1:14b`。
+3. 解壓縮後雙擊 `start.bat`。
+4. 切到明日方舟，按 `P`。
 
-- Python 3.9 以上
-- [Ollama](https://ollama.com)，並已下載模型：`ollama pull deepseek-r1:14b`
+## 限制
 
-使用其他模型時，修改 `deepseek_bridge.py` 開頭的 `MODEL`。
+- 只能按 E、Q、F、V、Esc、空白鍵，並點擊遊戲視窗內辨識到的文字。
+- 不能拖曳部署幹員，戰鬥需要自己打。
+- 「學習」是把每次操作整理成經驗，存在 `lessons.json` 供下次參考，不會改變模型本身。
+- 自動操作可能違反遊戲條款並影響帳號，請自行評估風險。
 
-## 執行
-
-```
-pip install -r requirements.txt
-python deepseek_bridge.py
-```
-
-## 指令
-
-| 輸入 | 作用 |
-| --- | --- |
-| `存 開始探索` | 3 秒內把滑鼠移到按鈕上，記住它的位置 |
-| `列表` | 顯示已儲存的按鈕 |
-| `刪 開始探索` | 刪除按鈕 |
-| `離開` | 結束程式 |
-| 其他文字 | 當成畫面描述，傳給 DeepSeek |
-
-## 第一次測試
-
-1. 輸入 `存 開始探索`，把滑鼠移到該按鈕上。
-2. 輸入：`現在進行對接測試，請選擇 move，把滑鼠移到「開始探索」，先不要點擊。`
-3. 按 `y`。滑鼠有移動就代表對接成功。
-
-## 注意
-
-- 緊急停止：把滑鼠甩到螢幕左上角。
-- 按鈕記的是螢幕座標，儲存後不要移動遊戲視窗。
-- 模型看不到畫面，需要由你描述。
-- 遊戲可能禁止自動化工具，使用前請先查看條款，帳號風險自負。
+這是玩家自製工具，與鷹角網路和 DeepSeek 官方無關。

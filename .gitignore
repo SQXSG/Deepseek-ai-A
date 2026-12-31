@@ -1,2 +1,5 @@
-buttons.json
+config.json
+lessons.json
+runs.jsonl
+.venv/
 __pycache__/
