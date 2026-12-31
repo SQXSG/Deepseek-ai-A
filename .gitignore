@@ -4,3 +4,6 @@ runs.jsonl
 .venv/
 __pycache__/
 fatfish.log
+build/Fatfish/
+dist/
+*.spec

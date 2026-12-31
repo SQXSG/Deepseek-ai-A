@@ -13,9 +13,10 @@ from pathlib import Path
 import checks
 
 HERE = Path(__file__).resolve().parent
-CONFIG_FILE = HERE / "config.json"
-LESSON_FILE = HERE / "lessons.json"
-LOG_FILE = HERE / "runs.jsonl"
+DATA = Path(os.environ.get("LOCALAPPDATA", str(HERE))) / "Fatfish"  # 設定與紀錄，更新時保留
+CONFIG_FILE = DATA / "config.json"
+LESSON_FILE = DATA / "lessons.json"
+LOG_FILE = DATA / "runs.jsonl"
 OLLAMA = "http://127.0.0.1:11434/api/chat"
 
 DEFAULTS = {
@@ -514,8 +515,9 @@ class App:
     def restart_as_admin(self):
         import ctypes
         release_lock()
+        args = None if getattr(sys, "frozen", False) else f'"{HERE / "fatfish.py"}"'
         result = ctypes.windll.shell32.ShellExecuteW(
-            None, "runas", sys.executable, f'"{HERE / "fatfish.py"}"', str(HERE), 1)
+            None, "runas", sys.executable, args, str(HERE), 1)
         if result > 32:
             self.close()
         else:
@@ -647,6 +649,26 @@ def release_lock():
         ctypes.WinDLL("kernel32").CloseHandle(ctypes.c_void_p(LOCK.pop()))
 
 
+def selftest(report):
+    """建置時確認打包後的程式能辨識文字並開啟控制台。"""
+    import traceback
+    from PIL import Image, ImageDraw
+    code = 1
+    try:
+        image = Image.new("RGB", (640, 240), "white")
+        ImageDraw.Draw(image).text((60, 80), "START 123", fill="black", font_size=64)
+        texts = [i["text"] for i in Reader()(image)]
+        assert any("START" in t for t in texts), texts
+        app = App()
+        app.root.update()
+        app.root.destroy()
+        result, code = f"ok {texts}", 0
+    except Exception:
+        result = traceback.format_exc()
+    Path(report).write_text(result, encoding="utf-8")
+    os._exit(code)
+
+
 def main():
     if sys.platform != "win32":
         sys.exit("這個程式只支援 Windows")
@@ -655,8 +677,11 @@ def main():
         ctypes.WinDLL("shcore").SetProcessDpiAwareness(2)  # 讓座標和截圖一致
     except OSError:
         pass
+    DATA.mkdir(parents=True, exist_ok=True)
     if sys.stderr is None:  # 從捷徑啟動時沒有主控台，改寫到紀錄檔
-        sys.stdout = sys.stderr = (HERE / "fatfish.log").open("w", encoding="utf-8", buffering=1)
+        sys.stdout = sys.stderr = (DATA / "fatfish.log").open("w", encoding="utf-8", buffering=1)
+    if "--selftest" in sys.argv:
+        selftest(sys.argv[-1])
     box = ctypes.windll.user32.MessageBoxW
     if not take_lock():
         box(None, "大肥魚已經在執行了", "大肥魚", 0x40)
