@@ -248,7 +248,7 @@ class App:
             root.iconbitmap(str(HERE / "fatfish.ico"))
         self.make_launchpad()
         box = tk.Frame(root, padx=16, pady=14)
-        box.pack()
+        box.pack(side="left", anchor="n")
         self.status = tk.Label(box, font=("Microsoft JhengHei UI", 13, "bold"),
                                anchor="w", justify="left", wraplength=440)
         self.status.grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
@@ -291,9 +291,9 @@ class App:
     def make_launchpad(self):
         tk, font = self.tk, "Microsoft JhengHei UI"
         pad = tk.Frame(self.root, bg="white", padx=16, pady=12)
-        pad.pack(fill="x")
+        pad.pack(side="left", fill="y")
         self.hint = tk.Label(pad, text="正在檢查…", bg="white", fg="#17306e", anchor="w",
-                             justify="left", wraplength=440, font=(font, 11, "bold"))
+                             justify="left", wraplength=380, font=(font, 11, "bold"))
         self.hint.grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 8))
         self.rows, self.checks = {}, {}
         rows = [("game", "明日方舟", "啟動", self.start_game),

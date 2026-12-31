@@ -83,6 +83,8 @@ server = http.server.ThreadingHTTPServer(("127.0.0.1", 11434), Ollama)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 thoughts = set()
 app = fatfish.App()
+app.root.update()
+print("panel size", app.root.winfo_reqwidth(), app.root.winfo_reqheight(), "dpi", app.root.winfo_fpixels("1i"))
 app.root.iconify()
 player = fatfish.GameWindow(fatfish.DEFAULTS["window_titles"])
 code = 1

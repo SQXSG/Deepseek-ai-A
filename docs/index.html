@@ -33,7 +33,11 @@ a{color:inherit;text-underline-offset:4px}
 .actions{display:flex;flex-wrap:wrap;gap:14px 24px;align-items:center}
 .stage{position:relative;background:var(--deep);border-radius:18px;height:340px;overflow:hidden;margin:12px 0 10px;color:var(--foam)}
 .banner{position:absolute;top:0;left:50%;transform:translate(-50%,-110%);background:var(--fish);color:#fff;font-weight:800;padding:8px 20px;border-radius:0 0 12px 12px;white-space:nowrap;transition:transform .35s}
+.banner span{display:block;font-weight:400;font-size:.92rem;color:#dfe7ff}
 .on .banner{transform:translate(-50%,0)}
+.modes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));gap:14px;margin:18px 0}
+.modes div{background:var(--foam);border:1px solid var(--line);border-radius:14px;padding:18px 20px}
+.modes p{margin:6px 0 0}
 .node{position:absolute;border:2px solid #6d86cc;border-radius:10px;padding:8px 16px;transform:translate(-50%,-50%);transition:background .2s,color .2s}
 .node.hit{background:var(--fish);border-color:var(--fish);color:#fff;font-weight:700}
 .fish{position:absolute;width:128px;left:0;top:0;transform:translate(20px,170px);transition:transform .9s cubic-bezier(.4,0,.2,1)}
@@ -75,7 +79,7 @@ footer{padding-top:24px;padding-bottom:48px;color:var(--muted)}
 </header>
 
 <div class="stage" id="stage">
-  <div class="banner">大肥魚正在操作　按 P 停止</div>
+  <div class="banner">大肥魚正在操作　按 P 停止<span id="think">大肥魚在想：看一下畫面…</span></div>
   <div class="node" style="left:34%;top:30%">招募</div>
   <div class="node" style="left:58%;top:56%">作戰</div>
   <div class="node" style="left:82%;top:30%">商店</div>
@@ -108,20 +112,37 @@ footer{padding-top:24px;padding-bottom:48px;color:var(--muted)}
   </div>
   <p>紅燈是還沒準備好，綠燈是可以使用。沒有安裝 Ollama 時，它會打開下載頁；沒有模型時，會先問你要不要下載。</p>
   <ol class="steps">
-    <li><div><h3>寫下目標</h3><p>在控制台的「目標」告訴它要做什麼，也可以說明按鍵用途，例如「ESC 是返回」。寫完按「儲存設定」。</p></div></li>
-    <li><div><h3>切到明日方舟，按 P</h3><p>視窗上方出現「大肥魚正在操作」，就代表它接手了。</p></div></li>
+    <li><div><h3>選擇主題和模式</h3><p>有特別要求就寫在「補充說明」，例如「ESC 是返回」，再按「儲存設定」。</p></div></li>
+    <li><div><h3>切到明日方舟，按 P</h3><p>視窗上方出現「大肥魚正在操作」，下方會即時顯示它在想什麼。</p></div></li>
     <li><div><h3>再按 P 拿回控制權</h3><p>切到其他視窗，它也會自動停手。停止後，它會整理這次的經驗，下次操作時參考。</p></div></li>
   </ol>
   <p>想換快捷鍵，在控制台選新的按鍵再儲存即可。</p>
 </section>
 
+<section id="modes">
+  <h2>選主題，選模式</h2>
+  <p>支援傀影、水月、銀凇止境、薩卡茲、界園、黑流樹海。每個主題的公式分開保存。</p>
+  <div class="modes">
+    <div><h3>一般學習</h3><p>你照常玩，它在旁邊記住你的點擊、按鍵和部署。<b>建議先從這個開始。</b></p></div>
+    <div><h3>自主學習</h3><p>它自己操控。學過的畫面直接照公式做，沒看過的才問 DeepSeek。</p></div>
+    <div><h3>挑戰高難</h3><p>選已解鎖的最高難度，以保守路線為主。</p></div>
+    <div><h3>刷錢</h3><p>難度選 0，走到商店把源石錠存進投資系統，存完就退出重開。</p></div>
+  </div>
+  <h3>第一次刷錢，先示範一輪</h3>
+  <ol class="steps">
+    <li><div><h3>用「一般學習」玩一輪</h3><p>從開始探索、選分隊、招募、打第一層，到商店投資，最後放棄探索。招募和部署盡量每次都一樣。</p></div></li>
+    <li><div><h3>按 P 結束，確認已學會</h3><p>大肥魚會顯示這個主題學會了幾個步驟、幾場戰鬥。</p></div></li>
+    <li><div><h3>換成「刷錢」，按 P</h3><p>遇到沒學過的戰鬥，它會停下來請你打一次，記住後自動接著玩。</p></div></li>
+  </ol>
+</section>
+
 <section>
   <h2>它能碰什麼</h2>
-  <p>鍵盤只能按這六個鍵，滑鼠只能點遊戲視窗內辨識到的文字。</p>
+  <p>鍵盤只能按這六個鍵，滑鼠只在遊戲視窗內操作。學習時也只記錄遊戲視窗內的滑鼠和這六個鍵，不讀取其他按鍵。</p>
   <ul class="keys"><li>E</li><li>Q</li><li>F</li><li>V</li><li>Esc</li><li>空白鍵</li></ul>
   <div class="two">
-    <div><h3>會自動停手</h3><ul class="plain"><li>明日方舟不是最上層的視窗</li><li>畫面出現儲值、付款或至純源石</li><li>連續 5 次沒有進展</li><li>DeepSeek 不確定下一步</li></ul></div>
-    <div><h3>目前做不到</h3><ul class="plain"><li>拖曳部署幹員，戰鬥要由你來打</li><li>看懂沒有文字的圖示</li><li>即時反應，每一步可能要等數秒到一分鐘</li></ul></div>
+    <div><h3>會自動停手</h3><ul class="plain"><li>明日方舟不是最上層的視窗</li><li>畫面出現儲值、付款或至純源石</li><li>連續 6 次沒有進展</li><li>DeepSeek 不確定下一步</li></ul></div>
+    <div><h3>目前做不到</h3><ul class="plain"><li>自己想出戰鬥打法，只能重播你示範過的部署</li><li>看懂沒示範過的純圖示按鈕</li><li>保證重播一定成功，幹員順序或敵人不同時可能漏怪</li></ul></div>
   </div>
 </section>
 
@@ -141,7 +162,7 @@ footer{padding-top:24px;padding-bottom:48px;color:var(--muted)}
 </main>
 <footer><a href="https://github.com/SQXSG/Deepseek-ai-A">在 GitHub 查看原始碼</a></footer>
 <script>
-const stage=document.getElementById('stage'),fish=document.getElementById('fish'),say=document.getElementById('say'),btn=document.getElementById('toggle'),nodes=[...document.querySelectorAll('.node')];
+const stage=document.getElementById('stage'),fish=document.getElementById('fish'),say=document.getElementById('say'),btn=document.getElementById('toggle'),think=document.getElementById('think'),why={'招募':'隊伍還缺治療，先招募','作戰':'生命還夠，打一場普通作戰','商店':'有源石錠，去商店看看'},nodes=[...document.querySelectorAll('.node')];
 let timer=null,i=0;
 function step(){
   nodes.forEach(n=>n.classList.remove('hit'));
@@ -149,6 +170,7 @@ function step(){
   const x=Math.min(n.offsetLeft-fish.clientWidth/2,stage.clientWidth-fish.clientWidth-4);
   fish.style.transform=`translate(${x}px,${n.offsetTop+20}px)`;
   n.classList.add('hit');say.textContent='大肥魚選了「'+n.textContent+'」';
+  think.textContent='大肥魚在想：'+why[n.textContent];
 }
 function toggle(){
   const on=!timer;
