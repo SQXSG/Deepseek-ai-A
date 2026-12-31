@@ -1,6 +1,7 @@
 """大肥魚的判斷：主題、模式、公式、觀察學習與戰鬥重播。不含任何 Windows 呼叫。"""
 import base64
 import json
+import queue
 import re
 import threading
 import time
@@ -112,6 +113,25 @@ def partial_reason(text):
     return match.group(1).replace("\\n", " ").replace('\\"', '"') if match else ""
 
 
+def _receive(link, body, lines):
+    """在另一個執行緒接收回覆，主流程才不會被模型卡住。"""
+    try:
+        link.request("POST", "/api/chat", json.dumps(body).encode("utf-8"),
+                     {"Content-Type": "application/json", "Connection": "close"})
+        reply = link.getresponse()
+        if reply.status != 200:
+            lines.put(("status", reply.status))
+            return
+        for line in reply:
+            if line.strip():
+                lines.put(("line", line))
+        lines.put(("end", None))
+    except (OSError, HTTPException, ValueError, AttributeError):
+        lines.put(("lost", None))
+    finally:
+        link.close()
+
+
 def ask_ollama(model, system, user, schema, on_text=None, cancel=None):
     """詢問本機模型。cancel 被設定時立刻中斷，不等模型說完。"""
     body = {"model": model, "stream": True, "think": False, "format": schema,
@@ -121,50 +141,43 @@ def ask_ollama(model, system, user, schema, on_text=None, cancel=None):
     cancel = cancel or threading.Event()
     text = ""
     for _ in range(2):
-        link, done = HTTPConnection(*OLLAMA, timeout=300), threading.Event()
-
-        def watch(link=link, done=done):
-            while not done.wait(0.1):
-                if cancel.is_set() and link.sock:
-                    try:
-                        link.sock.shutdown(2)
-                    except OSError:
-                        pass
-                    return
+        link, lines = HTTPConnection(*OLLAMA, timeout=300), queue.Queue()
+        threading.Thread(target=_receive, args=(link, dict(body), lines), daemon=True).start()
+        retry = False
         try:
-            link.connect()
-            threading.Thread(target=watch, daemon=True).start()
-            link.request("POST", "/api/chat", json.dumps(body).encode("utf-8"),
-                         {"Content-Type": "application/json", "Connection": "close"})
-            reply = link.getresponse()
-            if reply.status == 404:
-                raise Handback(f"找不到模型 {model}，請先下載")
-            if reply.status != 200:
-                if "think" not in body:
-                    raise Handback(f"Ollama 錯誤 {reply.status}")
-                del body["think"]  # 有些模型不支援這個選項
-                continue
-            for line in reply:
-                if not line.strip():
+            while True:
+                if cancel.is_set():
+                    raise Handback("玩家停止")
+                try:
+                    kind, value = lines.get(timeout=0.1)
+                except queue.Empty:
                     continue
-                part = json.loads(line)
+                if kind == "end":
+                    break
+                if kind == "lost":
+                    raise Handback("連不上 Ollama，請確認它已開啟")
+                if kind == "status":
+                    if value == 404:
+                        raise Handback(f"找不到模型 {model}，請先下載")
+                    if "think" not in body:
+                        raise Handback(f"Ollama 錯誤 {value}")
+                    del body["think"]  # 有些模型不支援這個選項
+                    retry = True
+                    break
+                part = json.loads(value)
                 if "error" in part:
                     raise Handback(f"Ollama 錯誤：{part['error']}")
                 text += part.get("message", {}).get("content", "")
                 if on_text:
                     on_text(partial_reason(text))
+        finally:  # 中斷連線，Ollama 也會跟著停止產生
+            if link.sock:
+                try:
+                    link.sock.shutdown(2)
+                except OSError:
+                    pass
+        if not retry:
             break
-        except (OSError, HTTPException, ValueError) as e:
-            if cancel.is_set():
-                raise Handback("玩家停止") from e
-            if isinstance(e, ValueError):
-                raise
-            raise Handback("連不上 Ollama，請確認它已開啟") from e
-        finally:
-            done.set()
-            link.close()
-    if cancel.is_set():
-        raise Handback("玩家停止")
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
     match = re.search(r"\{.*\}", text, re.S)
     if not match:
