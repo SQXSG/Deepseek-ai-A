@@ -221,11 +221,11 @@ def same_map(a, b):
         abs(p - q) for p, q in zip(a[:cut], b[:cut])) / cut < 14
 
 
-def flat(thumb):
-    """幾乎單一顏色的畫面，通常是載入中的黑屏或白屏。"""
+def contrast(thumb):
+    """畫面的明暗差異；接近 0 是單一顏色，通常是載入中的黑屏或白屏。"""
     data = base64.b64decode(thumb)
     mean = sum(data) / len(data)
-    return sum(abs(p - mean) for p in data) / len(data) < 4
+    return sum(abs(p - mean) for p in data) / len(data)
 
 
 def speed_label(items, size):
@@ -554,10 +554,11 @@ class Agent:
         empty = not sig or (len(sig) == 1 and sig[0].isascii())
         if not (showing or tap or empty):
             return None
-        if not (showing or tap) and flat(self.thumb(self.image)):
+        level = contrast(self.thumb(self.image))
+        if not (showing or tap) and level < 2 and self.stuck < 2:
             self.think("畫面還在載入，等一下")
             self.stop.wait(1.5 if self.delay else 0)
-            return None, "等待載入", "畫面沒有內容", "", None
+            return None, "等待載入", f"畫面沒有內容（{level:.1f}）", "", None
         return self.blank_step("這是展示畫面，點空白處繼續")
 
     def rescue(self, items, reason):
@@ -644,7 +645,7 @@ class Agent:
         self.log.append({"screen": [i["text"] for i in items][:25],
                          "did": did, "reason": reason, "result": result})
         self.log = self.log[-200:]
-        self.say(f"{did}（{result}）")
+        self.say(f"{did}（{result}）" if did != "等待載入" else reason)
 
     def run(self):
         try:

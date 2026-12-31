@@ -162,6 +162,9 @@ except Exception as e:
     print("log:", plain(app.logbox.get("1.0", "end")))
     print("thoughts:", plain(sorted(thoughts)))
     if asked:
+        app.win.halt = None
+        shot = app.win.capture() if app.win.is_front() else None
+        print("contrast:", shot and brain.contrast(brain.thumbnail(shot)), shot and shot.size, shot and shot.convert("RGB").resize((6, 4)).tobytes().hex())
         print("last screen:", plain(json.dumps(asked[-1]["screen"])), plain(json.dumps(asked[-1]["clickable"])))
 sys.stdout.flush()
 os._exit(code)

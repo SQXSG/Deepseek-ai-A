@@ -252,6 +252,10 @@ for shown in ([], [it("SUPPORTER"), it("RAIDIAN"), it("電弧")]):
     a = agent(w, [], thumb=lambda im: b.base64.b64encode(bytes(range(256)) * 9).decode())
     assert "充值" in a.run() and w.did == [("pos", .06, .55), ("pos", .5, .95)], w.did
 
+w = Win({"r": [], "n": END}, lambda n, d: "n", "r")  # 全黑畫面先等兩次，再點空白處
+a = agent(w, [])
+assert "充值" in a.run() and w.did == [("pos", .06, .55)] and [x["did"] for x in a.log] == ["等待載入"] * 2, a.log
+
 # 模型說不知道時，先自己試圖示、空白處、ESC，不會直接交還
 w = Win({"q": [it("奇怪畫面"), it("別的東西", 9, 9)], "n": END}, lambda n, d: "n" if d == 0x1B else n, "q")
 a = agent(w, [("handback", "看不懂")] * 9, rescue=8, icons=lambda im, items: [{"x": 300, "y": 400, "text": "圖示"}])
