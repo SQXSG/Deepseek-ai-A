@@ -61,7 +61,7 @@ def agent(win, replies, mode="auto", formulas=None, stop=None, rescue=0, **kw):
     cfg = {"model": "m", "theme": "歲的界園志異", "mode": mode, "goal": ""}
     a = b.Agent(win, lambda i: i.items, ask, cfg, [], formulas or b.Formulas(),
                 stop or threading.Event(), None, lambda t: None, delay=0,
-                thumb=lambda i: "AAAA", **{"icons": lambda im, items: [], "moving": lambda a, b: True, **kw})
+                **{"thumb": lambda i: "AAAA", "icons": lambda im, items: [], "moving": lambda a, b: True, **kw})
     a.asked = asked
     a.rescue_limit = rescue
     return a
