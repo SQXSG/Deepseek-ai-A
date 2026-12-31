@@ -7,6 +7,7 @@
 AppId=FatfishController
 AppName=大肥魚
 AppVersion={#AppVersion}
+AppVerName=大肥魚
 AppPublisher=SQXSG
 AppMutex=FatfishController
 DefaultDirName={localappdata}\Programs\Fatfish
