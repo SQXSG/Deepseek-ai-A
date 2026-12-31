@@ -150,11 +150,11 @@ fight = [it("剩余可放置角色8"), it("10")]
 import time
 T = time.time() + 0.45
 watch([S["a"], fight, fight, S["a"], S["a"], S["a"]],
-      {3: [{"t": T, "from": [.8, .9], "to": [.5, .5], "dur": .1}, {"t": T, "key": "ESC"}, click(.1, .1, T)]}, f)
-assert f.count("歲的界園志異")[1] == 1 and len(f.of("歲的界園志異")["battles"][0]["events"]) == 1
+      {2: [click(.1, .1)], 3: [{"t": T, "from": [.8, .9], "to": [.5, .5], "dur": .1}, {"t": T, "key": "ESC"}, click(.1, .1, T)]}, f)
+assert f.count("歲的界園志異") == (1, 1) and len(f.of("歲的界園志異")["battles"][0]["events"]) == 1
 w = Win({"f": fight, "a": S["a"]}, lambda n, d: "a", "f")
 assert agent(w, [("handback", "x")], formulas=f).run() == "x"
-assert w.did == [("drag", (.8, .9), (.5, .5))]
+assert w.did == [("drag", (.8, .9), (.5, .5)), "开始探索"], w.did
 
 
 # 刷錢：投資到沒有變化 → ESC → 放棄探索 → 計一輪；不會提款，存完前不會放棄

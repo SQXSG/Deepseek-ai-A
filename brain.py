@@ -350,12 +350,12 @@ class Agent:
                         continue  # 暫時切走視窗，回來後繼續
                     after = []    # 付款相關畫面不記錄
                 events = tap.take(began)
-                if in_battle(after):
-                    self.watch_battle(tap, after)
-                    items, last = [], ""
-                    continue
                 if items and events:
                     last = self.learn_from(items, after, events[0], last)
+                if in_battle(after):
+                    self.watch_battle(tap, after)
+                    items, last = [], "戰鬥"
+                    continue
                 items = after
                 self.stop.wait(0.4)
         finally:

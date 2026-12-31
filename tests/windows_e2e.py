@@ -100,7 +100,7 @@ try:
     player.overlay = app.win.overlay
     player.click(found[0]["x"], found[0]["y"])
     pump(lambda: False, 6)
-    threading.Thread(target=player.drag, args=([0.77, 0.87], [0.48, 0.6], 0.5)).start()
+    threading.Thread(target=player.drag, args=([0.77, 0.72], [0.48, 0.46], 0.5)).start()
     assert pump(lambda: app.formulas.count(app.cfg["theme"]) == (1, 1), 30), \
         app.formulas.count(app.cfg["theme"])
     app.stop.set()
