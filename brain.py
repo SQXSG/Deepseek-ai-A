@@ -37,7 +37,7 @@ GOALS = {
 BATTLE_WORD = "可放置角色"  # 戰鬥畫面右下角的「剩余可放置角色」
 # 展示幹員時的英文職業名，以及「點擊繼續」類的提示
 CLASS_WORDS = {"VANGUARD", "GUARD", "DEFENDER", "SNIPER", "CASTER", "MEDIC", "SUPPORTER", "SPECIALIST"}
-TAP_WORDS = ["点击任意", "点击空白", "点击屏幕", "点击继续", "触摸继续", "轻触"]
+TAP_WORDS = ["点击任意", "点击空白", "点击屏幕", "点击继续", "触摸继续", "轻触继续", "轻触屏幕", "轻触任意"]
 BLANKS = [[0.06, 0.55], [0.5, 0.95], [0.94, 0.6]]  # 通常沒有按鈕的位置
 FULL_WORD = "余额已达上限"
 
@@ -110,6 +110,10 @@ METHOD_SCHEMA = {
 
 class Handback(Exception):
     """停止操作，把控制權還給玩家。"""
+
+
+class UserBusy(Handback):
+    """玩家正在操作滑鼠或鍵盤，先待機。"""
 
 
 def partial_reason(text):
@@ -272,6 +276,45 @@ def nearest(items, x, y, size):
 
 
 # 公式 ----------------------------------------------------------------------
+def recruit_cards(items, size):
+    """讀出招募介面的幹員卡：名字、是否進階、希望消耗。"""
+    width, height = size
+    cards = []
+    for tag in items:
+        kind = simple(tag["text"])
+        if kind not in ("招募", "进阶"):
+            continue
+        cost, name = None, None
+        for it in items:
+            dx, dy = abs(it["x"] - tag["x"]) / width, (it["y"] - tag["y"]) / height
+            text = simple(it["text"])
+            if text.isdecimal() and dx < 0.035 and 0.012 < dy < 0.045:
+                cost = int(text)
+            elif not text.isdecimal() and dx < 0.06 and 0.045 < dy < 0.085 and (
+                    name is None or dx < abs(name["x"] - tag["x"]) / width):
+                name = it
+        if name:
+            cards.append({**name, "advance": kind == "进阶", "cost": cost,
+                          "show": f"{name['text']}（{'進階' if kind == '进阶' else '招募'}，"
+                                  f"希望 {'?' if cost is None else cost}）"})
+    return cards
+
+
+def hope_left(items, size):
+    """上方的剩餘希望；讀不到時回傳 None。"""
+    label = next((i for i in items if "希望" in simple(i["text"]) and i["y"] < size[1] * 0.1), None)
+    if not label:
+        return None
+    for it in sorted(items, key=lambda i: i["x"]):
+        if it["x"] >= label["x"] and abs(it["y"] - label["y"]) < size[1] * 0.03:
+            digits = re.findall(r"\d+", it["text"])
+            if digits:
+                n = digits[0]
+                half = len(n) // 2  # 「6◂6」可能連在一起讀成 66
+                return int(n[:half] if half and n[:half] == n[half:] else n)
+    return None
+
+
 class Formulas:
     """把有效的操作存成「畫面 → 動作」，下次不必再問模型。"""
 
@@ -407,7 +450,7 @@ class Tap:
     def loop(self):
         down, start, held = False, None, set(KEYS)
         while not self.done.wait(0.008):
-            if not self.win.is_front():
+            if not self.win.is_front() or getattr(self.win, "acting", False):  # 不記大肥魚自己的操作
                 down, start = False, None
                 continue
             now, pressed = time.time(), self.win.key_down(1)
@@ -447,11 +490,12 @@ class Agent:
 
     def __init__(self, win, read, ask, cfg, lessons, formulas, stop, plays=None,
                  say=print, think=lambda t: None, delay=0.35, thumb=thumbnail, tap=Tap,
-                 icons=find_icons, moving=moved):
+                 icons=find_icons, moving=moved, busy=lambda: False):
         self.win, self.read, self.ask, self.cfg = win, read, ask, cfg
         self.lessons, self.formulas, self.stop = lessons, formulas, stop
         self.say, self.think, self.delay = say, think, delay
         self.thumb, self.new_tap, self.find_icons, self.moving = thumb, tap, icons, moving
+        self.busy, self.tap, self.voucher = busy, None, ""
         self.dead, self.counts, self.feedback = set(), {}, ""  # 這個畫面點了沒用的地方
         self.theme, self.mode = cfg["theme"], cfg["mode"]
         self.log, self.last, self.runs = [], "", 0
@@ -503,6 +547,11 @@ class Agent:
         key = self.key_of(do)
         return key in self.dead or self.banned.get((self.place, key), 0) > self.steps
 
+    def allow_again(self, do):
+        key = self.key_of(do)
+        self.dead.discard(key)
+        self.counts.pop(key, None)
+
     def locate(self, items):
         """認出這是哪一個看過的畫面；沒有文字的畫面都算同一個。"""
         sig = signature(items)
@@ -549,7 +598,7 @@ class Agent:
         texts = [simple(i["text"]) for i in items]
         showing = len(items) <= 10 and any(t.upper() in CLASS_WORDS for t in texts) and not (
             has(items, "招募") or has(items, "确认") or has(items, "编队"))
-        tap = any(w in t for t in texts for w in TAP_WORDS)
+        tap = len(items) <= 12 and any(w in t for t in texts for w in TAP_WORDS) and not has(items, "确认")
         sig = signature(items)
         # 完全沒有文字，或只剩一段英文（美術字常只認得出英文名）
         empty = not sig or (len(sig) == 1 and sig[0].isascii())
@@ -653,16 +702,45 @@ class Agent:
             if self.mode == "watch":
                 self.watch()
             else:
+                if self.cfg.get("idle_mode") == "learn":
+                    self.tap = self.new_tap(self.win)
                 self.play()
         except Handback as e:
             return str(e)
+        finally:
+            if self.tap:
+                self.tap.close()
+
+    def standby(self, items):
+        """玩家正在操作：待機，停手 5 秒後才接手。可以選擇待機時順便學。"""
+        self.say("你在操作，大肥魚待機")
+        start = time.time()
+
+        def ready():
+            return not self.busy() and self.win.is_front()
+        if self.tap:
+            self.think("你在操作，我在旁邊學。停手 5 秒後我再接手")
+            self.watch(self.tap, items, ready)
+        else:
+            self.think("你在操作，我先等。停手 5 秒後我再接手")
+        while not ready():
+            self.guard()
+            if time.time() - start > 1800:
+                raise Handback("待機超過 30 分鐘")
+            self.stop.wait(0.2)
+        self.say("你停手了，大肥魚接手")
+        self.dead, self.counts, self.used, self.trail = set(), {}, set(), []
+        self.stuck = self.rescues = self.asked_here = 0
+        self.feedback, self.last = "", ""
 
     # 一般學習：只看，不操作
-    def watch(self):
-        tap, items, last, waiting = self.new_tap(self.win), [], "", []
-        self.think("你先玩，我在旁邊看")
+    def watch(self, tap=None, items=(), until=lambda: False):
+        own, items, last, waiting = tap is None, list(items), "", []
+        if own:
+            tap = self.new_tap(self.win)
+            self.think("你先玩，我在旁邊看")
         try:
-            while True:
+            while not until():
                 self.guard()
                 if not self.win.is_front():
                     self.stop.wait(0.5)
@@ -690,7 +768,8 @@ class Agent:
                 items = after
                 self.stop.wait(0.4)
         finally:
-            tap.close()
+            if own:
+                tap.close()
 
     def learn_from(self, items, after, event, last):
         if {i["text"] for i in after} == {i["text"] for i in items}:
@@ -741,10 +820,21 @@ class Agent:
         items = self.look()
         while True:
             if in_battle(items):
-                self.fight(items)
+                try:
+                    self.fight(items)
+                except UserBusy:
+                    self.say("你接手了這場戰鬥，打完我再繼續")
+                    self.think("這場交給你，打完我再繼續")
+                    self.wait_battle_end(time.time())
                 items, self.stuck, self.used, self.last = self.look(), 0, set(), "戰鬥"
                 self.tried = set()
                 continue
+            if self.busy():
+                self.standby(items)
+                items = self.look()
+                continue
+            if self.tap and time.time() - self.began > 1:
+                self.tap.take(time.time() - 10)  # 太久以前的點擊不再需要
             self.check_run_end(items)
             self.steps += 1
             self.locate(items)
@@ -752,10 +842,19 @@ class Agent:
             step, error = None, ""
             try:
                 step, did, reason, error, do = self.next_step(items)
+            except UserBusy:
+                self.standby(items)
+                items = self.look()
+                continue
             except (ValueError, KeyError, TypeError):
                 did, reason, error, do = "無", "", "回覆格式錯誤", None
-            self.settle()
-            after = self.look()
+            try:
+                self.settle()
+                after = self.look()
+            except UserBusy:
+                self.standby(items)
+                items = self.look()
+                continue
             changed = {i["text"] for i in after} != {i["text"] for i in items}
             if len(signature(items)) < 2 and len(signature(after)) < 2:
                 changed = gap(before, self.thumb(self.image)) > 14  # 沒有文字時比對畫面本身
@@ -800,6 +899,8 @@ class Agent:
         reveal = self.reveal_rule(items)
         if reveal:
             return reveal
+        if has(items, "确认招募"):
+            return self.recruit_step(items)
         rule = self.choice_rule(items)
         if rule:
             why, do, target = rule
@@ -877,6 +978,49 @@ class Agent:
             return "技能"
         return ""
 
+    def recruit_step(self, items):
+        """招募介面：選一位負擔得起的幹員，再按確認招募。"""
+        def press(why, item, do):
+            self.think(why)
+            self.perform(do, item)
+            return None, f"點擊「{item['text']}」", why, "", do
+        confirm = next(i for i in items if "确认招募" in simple(i["text"]))
+        sure = {"text": simple(confirm["text"])}
+        # 還沒選人時，左側會寫「輕觸右側幹員以查看詳情」
+        every = recruit_cards(items, self.image.size)
+        picked = any(self.last == f"點擊「{c['text']}」" for c in every)
+        if (picked or not has(items, "查看详情")) and not self.is_dead(sure):
+            return press("已經選好幹員，確認招募", confirm, sure)
+        hope = hope_left(items, self.image.size)
+        cards = [c for c in every
+                 if (hope is None or c["cost"] is None or c["cost"] <= hope)
+                 and not self.is_dead({"text": simple(c["text"])})]
+
+        def take(card, why):
+            name = simple(card["text"])
+            self.allow_again(sure)  # 換了人選，確認招募可以再按
+            return press(why, card, {"text": name, "choice": ["招募", name]})
+        star = STARS.get(self.theme)
+        if star:
+            mine = next((c for c in cards if star["name"] in simple(c["text"])), None)
+            if mine:
+                return take(mine, f"{mine['show']}有專屬加成，優先選")
+            if (not self.got_star and self.squad != star["squad"] and star["class"] in self.voucher
+                    and not self.is_dead({"text": "选择助战"})):
+                helper = next((i for i in items if "选择助战" in simple(i["text"])), None)
+                if helper:
+                    return press("這裡沒有電弧，從助戰找", helper, {"text": "选择助战"})
+        if not self.plays.exploring(self.theme, self.mode):
+            shown = {s["do"].get("text") for s in self.formulas.of(self.theme)["steps"] if s["mode"] == "watch"}
+            mine = next((c for c in cards if simple(c["text"]) in shown), None)
+            if mine:
+                return take(mine, "這是你示範過的選擇")
+        if not cards:  # 沒有負擔得起的人選才考慮放棄這張券或找助戰
+            cards = [i for i in items if simple(i["text"]) in ("放弃", "选择助战")
+                     and not self.is_dead({"text": simple(i["text"])})]
+        self.allow_again(sure)
+        return self.ask_step(items, cards or None)
+
     def choice_rule(self, items):
         """優先招募的幹員、每輪的分隊與路線。回傳 (原因, 動作, 目標)。"""
         if self.at_home(items):
@@ -937,11 +1081,15 @@ class Agent:
                 self.squad = option
             elif kind == "路線":
                 self.nodes += 1
-            elif kind == "招募":
+            elif kind == "招募券":
+                self.voucher = do["text"]
+            elif kind == "招募" and option == STARS.get(self.theme, {}).get("name"):
                 self.got_star = True
             self.route.append([kind, option])
         elif "text" in do and self.kind(items):
             text = do["text"]
+            if "招募券" in text:
+                self.voucher = text
             if self.is_option(text):
                 self.route.append([self.kind(items), text])
 
@@ -989,6 +1137,8 @@ class Agent:
 
     def perform(self, do, target):
         self.guard()
+        if self.busy():
+            raise UserBusy("玩家正在操作")
         if "key" in do:
             self.win.press(KEYS[do["key"]])
         elif "pos" in do:
@@ -996,12 +1146,14 @@ class Agent:
         else:
             self.win.click(target["x"], target["y"])
 
-    def ask_step(self, items):
+    def ask_step(self, items, only=None):
         self.asked_here += 1
         if self.asked_here > 4 and self.stuck >= 4:  # 問了幾次都沒進展，先自己換方法
             return self.rescue(items, "同一個畫面試了幾次都沒進展")
-        choices = self.clickable(items)
-        if self.stuck or len(choices) < 6 or has(items, "确定") or has(items, "确认"):
+        choices = only or self.clickable(items)
+        if only:
+            pass
+        elif self.stuck or len(choices) < 6 or has(items, "确定") or has(items, "确认"):
             choices = choices + self.icon_choices(items)
         word, level = THEMES[self.theme]
         goal = GOALS[self.mode]
@@ -1017,7 +1169,7 @@ class Agent:
             "feedback": self.feedback,
             "lessons": self.lessons, "recent": self.log[-6:],
             "screen": [it["text"] for it in items],
-            "clickable": {str(i): it["text"] for i, it in enumerate(choices)},
+            "clickable": {str(i): it.get("show", it["text"]) for i, it in enumerate(choices)},
         }, ensure_ascii=False)
         prefix = "剛才那裡沒反應，換個地方。" if self.feedback else ""
         self.think(prefix + "思考中…")
@@ -1068,7 +1220,7 @@ class Agent:
             return target
         name = simple(re.sub(r"^\s*\d+\s*[:：.、]\s*", "", target).strip("「」\"' "))
         for i, c in enumerate(choices):
-            if name and simple(c["text"]) == name:
+            if name and name in (simple(c["text"]), simple(c.get("show", ""))):
                 return str(i)
         lead = re.match(r"\s*(\d+)\s*[:：.、]", target)
         return lead.group(1) if lead else target
@@ -1096,6 +1248,8 @@ class Agent:
         for e in recipe["events"]:
             self.stop.wait(max(0.0, start + e["t"] - time.time()))
             self.guard()
+            if self.busy():
+                raise UserBusy("玩家正在操作")
             if "key" in e:
                 self.win.press(KEYS[e["key"]])
             else:
@@ -1107,6 +1261,10 @@ class Agent:
     def wait_battle_end(self, start):
         missing = 0
         while missing < 3:
+            if not self.win.is_front() and self.busy():
+                self.guard()
+                self.stop.wait(0.5)
+                continue
             if time.time() - start > 900:
                 raise Handback("戰鬥超過 15 分鐘")
             self.stop.wait(0.7 if self.delay else 0)
@@ -1183,6 +1341,8 @@ class Agent:
             if action != "deploy" or tile not in free or not 0 <= slot < len(ready):
                 self.stop.wait(1.5 if self.delay else 0)
                 continue
+            if self.busy():
+                raise UserBusy("玩家正在操作")
             at, spot = round(time.time() - start - paused, 2), tiles[tile]
             grab = [ready[slot]["x"], 0.92]
             self.win.drag(grab, spot["to"], 0.3)

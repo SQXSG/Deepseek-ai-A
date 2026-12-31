@@ -155,6 +155,28 @@ try:
     count = len(asked)
     assert pump(lambda: len(asked) > count, 15), "could not start again after stopping"
     print("restart after stop:", round(time.time() - began, 1), "s")
+    # 玩家操作時待機：小幅晃動不算，大幅移動或點擊才算，停手 5 秒後接手
+    def nudge(dx):
+        p = player.w.POINT()
+        player.u.GetCursorPos(player.c.byref(p))
+        player.u.SetCursorPos(p.x + dx, p.y)
+
+    app.user.last = 0
+    for i in range(12):
+        nudge(6 if i % 2 else -6)
+        pump(lambda: False, 0.05)
+    assert not app.user.busy(), "small jitter triggered standby"
+    for i in range(40):
+        nudge(150 if i % 2 else -150)
+        if pump(lambda: app.resting, 0.1):
+            break
+    assert app.resting and "待機" in app.banner.cget("text"), "big movement did not trigger standby"
+    pump(lambda: False, 1)
+    stamp = app.win.acted_at
+    pump(lambda: False, 2.5)
+    assert app.win.acted_at == stamp and app.resting, "acted while the player was busy"
+    assert pump(lambda: not app.resting, 8) and "正在操作" in app.banner.cget("text"), "did not resume"
+    print("STANDBY OK")
     app.finish("test")
     game.kill()
     # 4. 一鍵刪除：清空並保留備份

@@ -58,7 +58,7 @@ def agent(win, replies, mode="auto", formulas=None, stop=None, rescue=0, **kw):
         r = r() if callable(r) else r
         live and live("想")
         return dict(zip(("action", "target", "reason"), r + ("r",)))
-    cfg = {"model": "m", "theme": "歲的界園志異", "mode": mode, "goal": ""}
+    cfg = {"idle_mode": "wait", "model": "m", "theme": "歲的界園志異", "mode": mode, "goal": ""}
     a = b.Agent(win, lambda i: i.items, ask, cfg, [], formulas or b.Formulas(),
                 stop or threading.Event(), None, lambda t: None, delay=0,
                 **{"thumb": lambda i: "AAAA", "icons": lambda im, items: [], "moving": lambda a, b: True, **kw})
@@ -74,7 +74,7 @@ for name, (word, _) in b.THEMES.items():
 assert b.partial_reason('{"reason":"看到招募，先') == "看到招募，先"
 
 # 基本操作、停止、封鎖
-S = {"a": [it("开始探索"), it("采购中心", 500, 500), it("放弃探索", 700, 700)], "b": [it("招募干员"), it("确认招募", 5, 5)]}
+S = {"a": [it("开始探索"), it("采购中心", 500, 500), it("放弃探索", 700, 700)], "b": [it("招募干员"), it("出发", 5, 5)]}
 w = Win(S, lambda n, d: "b" if n == "a" else "a", "a")
 a = agent(w, [("click", "0"), ("handback", "x")])
 assert a.run() == "x" and w.did == ["开始探索"]
@@ -367,6 +367,71 @@ try:
     raise AssertionError("accepted another site")
 except ValueError:
     pass
+
+# 招募介面（依玩家截圖的位置）：不是展示畫面，讀得出卡片，選電弧後確認
+class Big(Img):
+    size = (1919, 1079)
+
+
+def screen(picked):
+    out = [it("希望", 685, 45), it("6◂6", 930, 45), it("選擇助戰", 1694, 44), it("技能", 120, 450),
+           it("放棄", 1503, 1024), it("確認招募", 1786, 1024), it("NO INFO/", 303, 552)]
+    out.append(it("電弧", 120, 300) if picked else it("輕觸右側幹員以查看詳情", 238, 267))
+    for x, y, tag, cost, name in ((878, 236, "進階", 1, "電弧"), (1405, 236, "招募", 2, "海霓"),
+                                  (878, 421, "招募", 6, "鈴蘭"), (878, 606, "招募", 2, "但書"),
+                                  (1405, 791, "招募", 0, "深海色"), (878, 791, "招募", 9, "某六星")):
+        out += [it(tag, x, y), it(str(cost), x + 22, y + 31), it(name, x - 10, y + 68)]
+    return out
+
+
+cards = b.recruit_cards(screen(False), Big.size)
+assert [(c["text"], c["cost"], c["advance"]) for c in cards][:3] == [("電弧", 1, True), ("海霓", 2, False), ("鈴蘭", 6, False)], cards
+assert b.hope_left(screen(False), Big.size) == 6 and b.hope_left([it("希望", 685, 45), it("66", 930, 45)], Big.size) == 6
+
+
+class Recruit(Win):
+    def capture(self):
+        return Big(self.screens[self.now])
+
+
+w = Recruit({"r": screen(False), "p": screen(True), "n": END}, lambda n, d: {"電弧": "p", "確認招募": "n"}.get(d, n), "r")
+a = agent(w, [])
+assert "充值" in a.run() and w.did == ["電弧", "確認招募"] and a.got_star, w.did
+# 左側提示沒消失、或第一次沒讀到提示，也都能完成招募
+stay = screen(False) + [it("已選擇", 1000, 900)]
+w = Recruit({"r": screen(False), "p": stay, "n": END}, lambda n, d: "p" if d == "電弧" else "n" if (n, d) == ("p", "確認招募") else n, "r")
+assert "充值" in agent(w, []).run() and w.did == ["電弧", "確認招募"], w.did
+blind = [i for i in screen(False) if "輕觸" not in i["text"]]
+w = Recruit({"r": blind, "p": screen(True), "n": END}, lambda n, d: "p" if d == "電弧" else "n" if (n, d) == ("p", "確認招募") else n, "r")
+assert "充值" in agent(w, []).run() and w.did == ["確認招募", "電弧", "確認招募"], w.did
+plain = [i for i in screen(False) if i["text"] != "電弧"]
+w = Recruit({"r": plain, "p": screen(True), "n": END}, lambda n, d: {"海霓": "p", "確認招募": "n"}.get(d, n), "r")
+a = agent(w, [("click", "海霓（招募，希望 2）")])
+assert "充值" in a.run() and w.did == ["海霓", "確認招募"], w.did
+listed = b.json.loads(a.asked[0])["clickable"].values()
+assert "某六星（招募，希望 9）" not in listed and "放棄" not in listed and len(listed) == 4, listed
+
+# 玩家操作時待機，停手後才接手；待機時可以學習
+hands = [True] * 6
+w = Win(S, lambda n, d: "b", "a")
+a = agent(w, [("handback", "x")], busy=lambda: bool(hands) and hands.pop())
+a.choice_rule = lambda items: None
+a.run()
+assert not hands and w.did == [] and len(a.asked) == 1
+
+
+class Late:
+    n = 0
+
+    def __call__(self):  # 想好了，正要點的時候玩家動了
+        self.n += 1
+        return self.n in (2, 3, 4)
+
+
+w = Win({**S, "b": END}, lambda n, d: "b", "a")
+a = agent(w, [("click", "0"), ("click", "0")], busy=Late())
+a.run()
+assert len(a.asked) == 2 and w.did == ["开始探索"], w.did
 
 # 停止時立刻中斷還在等待的模型
 import socket

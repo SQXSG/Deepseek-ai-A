@@ -12,7 +12,7 @@ from pathlib import Path
 
 import checks
 import update
-from brain import KEYS, MODES, THEMES, Agent, Formulas, Handback, Plays, ask_ollama
+from brain import KEYS, MODES, THEMES, Agent, Formulas, Handback, Plays, UserBusy, ask_ollama
 from version import VERSION
 from vision import Reader
 
@@ -34,6 +34,7 @@ DEFAULTS = {
     "mode": "auto",
     "pause_think": True,  # 作戰時用空白鍵暫停思考
     "fast": True,  # 作戰時用 F 切換 2 倍速
+    "idle_mode": "wait",  # 玩家操作時：wait 等待，learn 順便學習
     "overlay_pos": [0.5, 0.13],  # 提示框位置：中心 x、上緣 y（相對於遊戲視窗）
 }
 HOTKEYS = {c: ord(c) for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" if c not in KEYS}
@@ -58,6 +59,7 @@ class GameWindow:
         import ctypes
         from ctypes import wintypes as w
         self.c, self.w, self.titles, self.hwnd, self.overlay = ctypes, w, titles, None, None
+        self.acting, self.acted_at, self.user = False, 0.0, None  # 大肥魚自己的操作；玩家偵測
         self.handles, self.halt = set(), None  # 可以按的提示列；停止旗標
         u = self.u = ctypes.WinDLL("user32")
         u.GetForegroundWindow.restype = w.HWND
@@ -129,6 +131,8 @@ class GameWindow:
         if self.halt and self.halt.is_set():
             raise Handback("玩家停止")
         if not self.hwnd or not self.is_front():
+            if self.user and self.user.busy():
+                raise UserBusy("玩家正在操作")
             raise Handback("已離開明日方舟視窗")
 
     def rect(self):
@@ -169,7 +173,9 @@ class GameWindow:
         return px, py
 
     def let_through(self, on):
-        """操作期間讓提示列不擋滑鼠。"""
+        """操作期間讓提示列不擋滑鼠，並標記這是大肥魚自己的操作。"""
+        self.acting = on
+        self.acted_at = time.time()
         for h in list(self.handles):
             style = self.u.GetWindowLongW(self.w.HWND(h), -20)
             self.u.SetWindowLongW(self.w.HWND(h), -20, style | 0x20 if on else style & ~0x20)
@@ -180,10 +186,16 @@ class GameWindow:
         self.u.GetCursorPos(self.c.byref(p))
         far = ((x - p.x) ** 2 + (y - p.y) ** 2) ** 0.5
         steps = max(1, int((0.08 + min(far / 8000, 0.22)) / 0.012))
+        now = self.w.POINT()
         for i in range(1, steps + 1):
             self.check()
-            self.u.SetCursorPos(p.x + (x - p.x) * i // steps, p.y + (y - p.y) * i // steps)
+            px, py = p.x + (x - p.x) * i // steps, p.y + (y - p.y) * i // steps
+            self.u.SetCursorPos(px, py)
             time.sleep(0.012)
+            self.u.GetCursorPos(self.c.byref(now))
+            if self.user and abs(now.x - px) + abs(now.y - py) > UserWatch.MOVE:
+                self.user.touch()  # 移動途中被玩家拉走
+                raise UserBusy("玩家正在操作")
 
     def click_at(self, x, y):
         _, _, width, height = self.rect()
@@ -229,12 +241,52 @@ class GameWindow:
     def press(self, vk):
         self.check()
         scan = self.u.MapVirtualKeyW(vk, 0)
-        self.u.keybd_event(vk, scan, 0, 0)
-        time.sleep(0.06)
-        self.u.keybd_event(vk, scan, 2, 0)
+        self.acting = True
+        try:
+            self.u.keybd_event(vk, scan, 0, 0)
+            time.sleep(0.06)
+            self.u.keybd_event(vk, scan, 2, 0)
+        finally:
+            self.acting, self.acted_at = False, time.time()
 
     def key_down(self, vk):
         return bool(self.u.GetAsyncKeyState(vk) & 0x8000)
+
+
+class UserWatch:
+    """偵測玩家是否在操作。只看「有沒有動」，不記錄按了什麼。"""
+    MOVE = 60    # 0.6 秒內移動超過這個距離（像素）才算，小幅震動不算
+    QUIET = 5.0  # 停手幾秒後才接手
+
+    def __init__(self, win, hotkey):
+        self.win, self.hotkey, self.last = win, hotkey, 0.0
+
+    def busy(self):
+        return time.time() - self.last < self.QUIET
+
+    def touch(self):
+        self.last = time.time()
+
+    def loop(self, stop):
+        """只在大肥魚操控時執行。"""
+        p, base, since = self.win.w.POINT(), None, 0.0
+        # 剛開始就按著的鍵（例如快捷鍵）要先放開才算
+        held = {vk for vk in range(1, 255) if self.win.key_down(vk)}
+        while not stop.wait(0.03):
+            now = time.time()
+            if self.win.acting or now - self.win.acted_at < 0.12:
+                base = None
+                continue
+            self.win.u.GetCursorPos(self.win.c.byref(p))
+            if base is None or now - since > 0.6:
+                base, since = (p.x, p.y), now
+            elif abs(p.x - base[0]) + abs(p.y - base[1]) > self.MOVE:
+                self.touch()
+                base = None
+            down = {vk for vk in range(1, 255) if self.win.key_down(vk)}
+            held &= down
+            if down - held - {self.hotkey}:
+                self.touch()
 
 
 class App:
@@ -253,7 +305,7 @@ class App:
         self.lessons = load(LESSON_FILE, [])
         self.formulas = Formulas(load(FORMULA_FILE, {}))
         self.plays = Plays(load(PLAY_FILE, {}))
-        self.closing = False
+        self.closing, self.user, self.resting, self.doing = False, None, False, ""
         self.mask = None  # 提示框位置，只有無法從截圖隱藏時才使用
         self.reader = Reader()
         self.win = GameWindow(self.cfg["window_titles"])
@@ -306,12 +358,19 @@ class App:
         tk.Button(buttons, text="一鍵刪除", bg="#d93025", fg="white",
                   command=self.ask_delete).pack(side="left")
         about = tk.Frame(box)
-        about.grid(row=10, column=0, columnspan=2, sticky="we", pady=(6, 0))
+        about.grid(row=11, column=0, columnspan=2, sticky="we", pady=(6, 0))
         tk.Label(about, text=f"版本 {VERSION}").pack(side="left")
         self.update_button = tk.Button(about, text="更新版本", command=self.ask_update)
         self.update_button.pack(side="right")
         fights = tk.Frame(box)
         fights.grid(row=8, column=1, sticky="w")
+        idle = tk.Frame(box)
+        idle.grid(row=9, column=0, columnspan=2, sticky="w")
+        tk.Label(idle, text="我操作滑鼠或鍵盤時，大肥魚：").pack(side="left")
+        self.idle_mode = tk.StringVar(value=self.cfg["idle_mode"])
+        for key, name in (("wait", "等待"), ("learn", "學習")):
+            tk.Radiobutton(idle, text=name, value=key, variable=self.idle_mode,
+                           command=self.save_settings).pack(side="left")
         self.pause_think = tk.BooleanVar(value=self.cfg["pause_think"])
         self.fast = tk.BooleanVar(value=self.cfg["fast"])
         tk.Checkbutton(fights, text="作戰時暫停思考（空白鍵）", variable=self.pause_think,
@@ -319,7 +378,7 @@ class App:
         tk.Checkbutton(fights, text="2 倍速（F）", variable=self.fast,
                        command=self.save_settings).pack(side="left")
         self.logbox = tk.Text(box, width=54, height=7, state="disabled")
-        self.logbox.grid(row=9, column=0, columnspan=2)
+        self.logbox.grid(row=10, column=0, columnspan=2)
         self.show_learned()
         self.make_overlay()
         self.idle_text()
@@ -565,6 +624,7 @@ class App:
             return
         self.cfg.update(theme=self.theme.get(), mode=self.mode.get(), hotkey=self.hotkey.get(),
                         pause_think=bool(self.pause_think.get()), fast=bool(self.fast.get()),
+                        idle_mode=self.idle_mode.get(),
                         model=self.model.get().strip() or DEFAULTS["model"],
                         goal=self.goal.get("1.0", "end").strip())
         save(CONFIG_FILE, self.cfg)
@@ -580,6 +640,12 @@ class App:
             elif self.win.attach():
                 self.start()
         self.was_down = down
+        if self.state == "running" and self.user:
+            resting = self.user.busy()
+            if resting != self.resting:
+                self.resting = resting
+                self.banner.config(text="大肥魚待機中　你停手 5 秒後繼續" if resting else self.doing)
+                self.place_overlay()
         while self.messages:
             kind, value, number = self.messages.pop(0)
             current = number == self.round and self.state == "running"
@@ -720,7 +786,13 @@ class App:
         doing = "大肥魚正在學習" if mode == "watch" else "大肥魚正在操作"
         self.status.config(text=f"{doing}（{MODES[mode][0]}），按 {key} 停止")
         self.halt_button.config(state="normal")
-        self.show_overlay(f"{doing}　按 {key} 停止")
+        self.doing, self.resting = f"{doing}　按 {key} 停止", False
+        self.show_overlay(self.doing)
+        # 一般學習本來就是玩家在操作，不需要待機
+        self.user = None if mode == "watch" else UserWatch(self.win, HOTKEYS[key])
+        self.win.user = self.user
+        if self.user:
+            threading.Thread(target=self.user.loop, args=(self.stop,), daemon=True).start()
         args = (self.stop, self.learn_cancel, self.round, self.worker)
         self.worker = threading.Thread(target=self.work, args=args, daemon=True)
         self.worker.start()
@@ -736,7 +808,8 @@ class App:
             self.win.halt = stop
             agent = Agent(self.win, self.read_screen, partial(ask_ollama, cancel=stop), dict(self.cfg),
                           self.lessons, self.formulas, stop, self.plays,
-                          partial(post, "log"), partial(post, "think"))
+                          partial(post, "log"), partial(post, "think"),
+                          busy=self.user.busy if self.user else lambda: False)
             try:
                 reason = agent.run()
             finally:  # 就算中途出錯，也保留已學會的公式
