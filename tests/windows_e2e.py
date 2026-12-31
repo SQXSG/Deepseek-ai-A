@@ -1,4 +1,4 @@
-"""在 Windows 上實測：找到視窗、顯示提示、辨識文字、點擊、按鍵、交還、學習。"""
+"""在 Windows 上實測：玩家示範一次 → 記住步驟與部署 → 大肥魚重做一次。"""
 import http.server
 import json
 import os
@@ -14,81 +14,117 @@ os.environ["LOCALAPPDATA"] = str(tmp)
 root_dir = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(root_dir))
 import ctypes  # noqa: E402
+import brain  # noqa: E402
 import fatfish  # noqa: E402
 
 ctypes.WinDLL("shcore").SetProcessDpiAwareness(2)
 fatfish.DATA.mkdir(parents=True)
-steps = []
+brain.BATTLE_WORD = "DEPLOY"
+asked = []
 
 
 class Ollama(http.server.BaseHTTPRequestHandler):
-    def reply(self, data):
+    def do_GET(self):
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(json.dumps(data).encode())
-
-    def do_GET(self):
-        self.reply({"models": [{"name": "deepseek-r1:14b"}]})
+        self.wfile.write(json.dumps({"models": [{"name": "deepseek-r1:14b"}]}).encode())
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if "lessons" in body["format"]["properties"]:
             out = {"lessons": ["看到 START 時點擊它"]}
         else:
-            seen = json.loads(body["messages"][1]["content"])["clickable"]
-            start = [k for k, v in seen.items() if "START" in v]
-            if start:
-                out = {"action": "click", "target": start[0]}
-            elif len(steps) < 3:
-                out = {"action": "key", "target": "SPACE"}
-            else:
-                out = {"action": "handback", "target": "done"}
-            steps.append(out)
-        self.reply({"message": {"content": json.dumps(out)}})
+            asked.append(json.loads(body["messages"][1]["content"]))
+            out = {"reason": "THINKING OUT LOUD", "action": "key", "target": "SPACE"}
+            if len(asked) > 1:
+                out.update(action="handback", target="done")
+        self.send_response(200)
+        self.end_headers()
+        text = json.dumps(out)
+        for i in range(0, len(text), 8):  # 模擬逐字輸出
+            self.wfile.write(json.dumps({"message": {"content": text[i:i + 8]}}).encode() + b"\n")
+            self.wfile.flush()
+            time.sleep(0.05)
 
     def log_message(self, *args):
         pass
 
 
-server = http.server.ThreadingHTTPServer(("127.0.0.1", 11434), Ollama)
-threading.Thread(target=server.serve_forever, daemon=True).start()
-mark = tmp / "mark"
-game = subprocess.Popen([sys.executable, str(root_dir / "tests/fake_game.py"), str(mark)])
-app = fatfish.App()
-app.root.iconify()
+def plain(text):
+    return str(text).encode("ascii", "backslashreplace").decode()
 
 
 def pump(until, seconds):
     end = time.time() + seconds
     while time.time() < end:
         app.root.update()
+        thoughts.add(app.thought.cget("text"))
         if until():
             return True
-        time.sleep(0.02)
+        time.sleep(0.01)
     return False
 
 
-try:
-    assert pump(lambda: app.checks.get("game") and app.checks["model"], 30), app.checks
-    print("lights", app.checks)
-    hwnd = app.win.find()
-    app.win.u.SetForegroundWindow(app.win.w.HWND(hwnd))
-    assert pump(app.win.attach, 15), "fake game never became the front window"
+def begin(mode, mark):
+    game = subprocess.Popen([sys.executable, str(root_dir / "tests/fake_game.py"), str(mark)])
+    app.mode.set(mode)
+    app.save_settings()
+    assert app.cfg["mode"] == mode
+    assert pump(app.win.find, 30), "game window missing"
+    pump(lambda: False, 1.5)
+    app.win.u.SetForegroundWindow(app.win.w.HWND(app.win.find()))
+    assert pump(app.win.attach, 15), "game never became the front window"
     app.start()
-    assert app.banner.cget("text").startswith("大肥魚正在操作")
     assert app.win.is_front(), "banner stole focus"
+    return game
+
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 11434), Ollama)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+thoughts = set()
+app = fatfish.App()
+app.root.iconify()
+player = fatfish.GameWindow(fatfish.DEFAULTS["window_titles"])
+code = 1
+try:
+    assert pump(lambda: app.checks.get("ollama") and app.checks["model"], 30), app.checks
+    # 1. 玩家示範
+    one = tmp / "one"
+    game = begin("watch", one)
+    print("overlay hidden from capture:", app.mask is None)
+    assert player.attach()
+    reader = fatfish.Reader()
+    found = [i for i in reader(player.capture()) if "START" in i["text"]]
+    assert found, "START not recognised"
+    pump(lambda: False, 6)
+    player.overlay = app.win.overlay
+    player.click(found[0]["x"], found[0]["y"])
+    pump(lambda: False, 6)
+    threading.Thread(target=player.drag, args=([0.77, 0.87], [0.48, 0.6], 0.5)).start()
+    assert pump(lambda: app.formulas.count(app.cfg["theme"]) == (1, 1), 30), \
+        app.formulas.count(app.cfg["theme"])
+    app.stop.set()
+    assert pump(lambda: app.state == "idle", 60), app.state
+    assert one.read_text().split() == ["start", "deploy"], one.read_text()
+    assert not asked, "watch mode asked the model to act"
+    game.kill()
+    print("WATCH OK", plain(json.dumps(app.formulas.of(app.cfg["theme"])["steps"])))
+    # 2. 大肥魚重做
+    two = tmp / "two"
+    game = begin("auto", two)
     assert pump(lambda: app.state == "idle", 120), app.state
-    print("steps", steps)
-    print(app.logbox.get("1.0", "end").encode("ascii", "backslashreplace").decode())
-    assert mark.exists(), "click did not reach the game"
-    assert Path(str(mark) + ".key").exists(), "key did not reach the game"
-    assert json.loads(fatfish.LESSON_FILE.read_text(encoding="utf-8")), "no lessons saved"
+    game.kill()
+    print("log", plain(app.logbox.get("1.0", "end")))
+    assert two.read_text().split()[:3] == ["start", "deploy", "space"], two.read_text()
+    assert not any("START" in x for a in asked for x in a["screen"]), "formula was not used"
+    assert not any("THINKING" in x for a in asked for x in a["screen"]), "read its own overlay"
+    assert any("THINKING" in t for t in thoughts), "thoughts were not shown"
+    assert json.loads(fatfish.FORMULA_FILE.read_text(encoding="utf-8"))
     print("E2E OK")
     code = 0
-except AssertionError as e:
-    print("::error::E2E failed:", str(e).encode("ascii", "backslashreplace").decode())
-    print("log:", app.logbox.get("1.0", "end").encode("ascii", "backslashreplace").decode())
-    code = 1
-game.kill()
+except Exception as e:
+    print("::error::E2E failed:", type(e).__name__, plain(e))
+    print("log:", plain(app.logbox.get("1.0", "end")))
+    print("thoughts:", plain(sorted(thoughts)))
 sys.stdout.flush()
 os._exit(code)

@@ -1,32 +1,44 @@
-"""測試用的假遊戲視窗，標題和真正的遊戲相同。"""
+"""測試用的假遊戲視窗：首頁 START → 戰鬥（拖曳部署）→ FINISHED。"""
 import sys
 import tkinter as tk
 from pathlib import Path
 
+out = Path(sys.argv[1])
 root = tk.Tk()
 root.title("明日方舟")
 root.geometry("900x600+80+80")
 root.configure(bg="white")
-label = tk.Label(root, text="READY", font=("Arial", 32), bg="white")
-label.pack(pady=90)
+label = tk.Label(root, text="READY ROOM", font=("Arial", 30), bg="white")
+label.pack(pady=(130, 30))
+canvas = tk.Canvas(root, width=860, height=280, bg="white", highlightthickness=0)
+
+
+def note(text):
+    with out.open("a") as f:
+        f.write(text + "\n")
 
 
 def clicked():
-    Path(sys.argv[1]).write_text("clicked")
-    label.config(text="FINISHED")
+    note("start")
     button.destroy()
+    label.config(text="DEPLOY LEFT")
+    canvas.pack()
+    canvas.create_rectangle(380, 20, 480, 120, fill="#3159e0")
+    canvas.create_rectangle(640, 180, 740, 270, fill="#ff7a2f")
 
 
-button = tk.Button(root, text="START", font=("Arial", 40), command=clicked)
+def released(e):
+    if e.x < 520:  # 從右下拖到左邊才算部署
+        note("deploy")
+        canvas.pack_forget()
+        label.config(text="FINISHED")
+
+
+button = tk.Button(root, text="START", font=("Arial", 36), command=clicked)
 button.pack()
-root.bind("<space>", lambda e: Path(sys.argv[1] + ".key").write_text("space"))
-
-
-def front():
-    root.lift()
-    root.focus_force()
-
-
-root.after(300, front)
-root.after(120000, root.destroy)
+canvas.bind("<ButtonPress-1>", lambda e: None)
+canvas.bind("<ButtonRelease-1>", released)
+root.bind("<space>", lambda e: note("space"))
+root.after(300, lambda: (root.lift(), root.focus_force()))
+root.after(180000, root.destroy)
 root.mainloop()
