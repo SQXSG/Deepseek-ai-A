@@ -38,6 +38,17 @@ STOP_WORDS = ["储值", "充值", "支付", "付款", "至纯源石"]
 BLOCK_WORDS = ["采购中心", "寻访", "组合包", "账号", "登出", "删除", "提取", "取款"]
 GIVE_UP_WORDS = ["放弃探索", "放弃本次", "放弃行动"]
 
+# 主題知識：給 DeepSeek 參考的事實，以及優先招募的幹員
+TIPS = {
+    "歲的界園志異": (
+        "電弧（畫面文字「电弧」）是六星輔助，在界園有專屬加成：招募希望消耗較低、召喚物更強、每到新的一層再增強。"
+        "優先選有輔助招募券的組合或獎勵，再用輔助券招募電弧。自己的電弧練度不足時，可從助戰選滿練的電弧。"
+        "「特勤分队」會自帶電弧，選了它就不必再用助戰抓電弧，可把助戰留給主力輸出。"),
+}
+STARS = {"歲的界園志異": {"name": "电弧", "voucher": "辅助招募券", "class": "辅助", "squad": "特勤分队"}}
+NODES = ["紧急作战", "作战", "不期而遇", "诡意行商", "安全的角落", "幕间余兴", "古堡馈赠", "得偿所愿",
+         "兴致盎然", "误入奇境", "指点迷津", "失与得", "先行一步", "拾遗", "传说"]
+
 _T = "儲採購尋訪組帳號刪除餘額達資閱詭棄動確認開進傀影紅鑽藍樹銀薩茲無終語歲園異淪調濤戰請靈級純當備統費選擇難關處"
 _S = "储采购寻访组账号删除余额达资阅诡弃动确认开进傀影红钻蓝树银萨兹无终语岁园异沦调涛战请灵级纯当备统费选择难关处"
 _TO_SIMPLE = str.maketrans(_T, _S)
@@ -49,7 +60,10 @@ SYSTEM = """你是《明日方舟》集成戰略的操作代理，正在控制�
 - wait：等待畫面變化，target 留空
 - handback：交還給玩家，target 填原因
 規則：只進行 theme 指定的主題，依照 goal 行動。只根據提供的文字判斷，不可編造。
-上一步沒有效果時換一個做法。不確定時選 handback。
+上一步沒有效果時換一個做法。
+facts 是已查證的資料，優先遵守。try_new 為 true 時，在合理範圍內選 tried 裡較少試過的幹員、技能或路線；
+為 false 時，依照 method 和平均成績最好的選項。
+不確定時選 handback。
 reason 先寫，用繁體中文說明你看到什麼、為什麼這樣做，50 字以內。"""
 
 ACTION_SCHEMA = {
@@ -65,6 +79,13 @@ LESSON_SCHEMA = {
     "type": "object",
     "properties": {"lessons": {"type": "array", "items": {"type": "string"}}},
     "required": ["lessons"],
+}
+
+
+METHOD_SCHEMA = {
+    "type": "object",
+    "properties": {"method": {"type": "string"}},
+    "required": ["method"],
 }
 
 
@@ -228,6 +249,52 @@ class Formulas:
         return len(d["steps"]), len(d["battles"])
 
 
+class Plays:
+    """記錄每一輪選了什麼、成績如何，用來嘗試不同玩法並找出最好的。"""
+
+    def __init__(self, data=None):
+        self.data = data if isinstance(data, dict) else {}
+
+    def of(self, theme, mode):
+        return self.data.setdefault(theme, {}).setdefault(
+            mode, {"runs": 0, "stats": {}, "recent": [], "method": ""})
+
+    def exploring(self, theme, mode):
+        """前 6 輪都在嘗試；之後每 4 輪再試一次新的，其餘用成績最好的。"""
+        n = self.of(theme, mode)["runs"]
+        return n < 6 or n % 4 == 3
+
+    def pick(self, theme, mode, kind, options):
+        """嘗試時選最少用過的；否則選平均成績最好的。"""
+        stats = self.of(theme, mode)["stats"].get(kind, {})
+
+        def used(o):
+            return stats.get(o, {"n": 0})["n"]
+
+        def average(o):
+            return stats[o]["sum"] / stats[o]["n"] if used(o) else -1.0
+        if self.exploring(theme, mode):
+            return min(options, key=lambda o: (used(o), -average(o)))
+        return max(options, key=average)
+
+    def finish(self, theme, mode, route, score):
+        d = self.of(theme, mode)
+        d["runs"] += 1
+        for kind, option in {tuple(x) for x in route}:
+            cell = d["stats"].setdefault(kind, {}).setdefault(option, {"n": 0, "sum": 0.0})
+            cell["n"] += 1
+            cell["sum"] = round(cell["sum"] + score, 2)
+        d["recent"] = (d["recent"] + [{"choices": route[:30], "score": score}])[-12:]
+
+    def table(self, theme, mode):
+        """各選項的平均成績，附試過的次數。"""
+        out = {}
+        for kind, options in self.of(theme, mode)["stats"].items():
+            ranked = sorted(options.items(), key=lambda x: -x[1]["sum"] / x[1]["n"])[:6]
+            out[kind] = {o: f"平均 {c['sum'] / c['n']:.1f}，試過 {c['n']} 次" for o, c in ranked}
+        return out
+
+
 class Tap:
     """記錄玩家在遊戲視窗內的滑鼠操作與六個按鍵。其他按鍵完全不讀取。"""
 
@@ -277,7 +344,7 @@ class Tap:
 class Agent:
     """一次交接：從按下快捷鍵到交還控制權。"""
 
-    def __init__(self, win, read, ask, cfg, lessons, formulas, stop,
+    def __init__(self, win, read, ask, cfg, lessons, formulas, stop, plays=None,
                  say=print, think=lambda t: None, delay=0.7, thumb=thumbnail, tap=Tap):
         self.win, self.read, self.ask, self.cfg = win, read, ask, cfg
         self.lessons, self.formulas, self.stop = lessons, formulas, stop
@@ -287,6 +354,14 @@ class Agent:
         self.log, self.last, self.runs = [], "", 0
         self.used = set()  # 這個畫面已試過而沒有效果的公式
         self.deposits, self.deposit_misses, self.stuck = 0, 0, 0
+        self.plays = plays or Plays()
+        self.new_run()
+
+    def new_run(self):
+        """每一輪重新開始記錄選擇。"""
+        self.route, self.nodes, self.began = [], 0, time.time()
+        self.deposits = self.deposit_misses = self.refreshes = 0
+        self.got_star, self.squad, self.tried = False, "", set()
 
     # 共用
     def guard(self):
@@ -411,7 +486,9 @@ class Agent:
             if in_battle(items):
                 self.fight(items)
                 items, self.stuck, self.used, self.last = self.look(), 0, set(), "戰鬥"
+                self.tried = set()
                 continue
+            self.check_run_end(items)
             step, error = None, ""
             try:
                 step, did, reason, error, do = self.next_step(items)
@@ -425,13 +502,19 @@ class Agent:
                 step["ok" if good else "bad"] += 1
                 if not good:
                     self.used.add(id(step))
-            elif good and do and "invest" not in do:
+            elif good and do and "invest" not in do and "choice" not in do:
                 self.formulas.learn(self.theme, self.mode, signature(items), self.last, do)
+            if do and "choice" in do:
+                self.tried.add(do["text"])
+            if good and do:
+                self.remember_choice(items, do)
             if do and "invest" in do:
                 self.deposits += good
                 self.deposit_misses = 0 if good else self.deposit_misses + 1
             if changed:
                 self.used = set()
+                if similar(signature(items), signature(after)) < 0.4:
+                    self.tried = set()
                 self.last = did
             self.note(items, did, reason, error or ("畫面有變化" if changed else "畫面沒有變化"))
             self.stuck = 0 if good else self.stuck + 1
@@ -442,7 +525,7 @@ class Agent:
             items = after
 
     def next_step(self, items):
-        """依序使用：刷錢公式 → 學過的公式 → DeepSeek。"""
+        """依序使用：刷錢公式 → 嘗試不同選擇 → 學過的公式 → DeepSeek。"""
         if self.mode == "money":
             rule = self.money_rule(items)
             if rule:
@@ -450,7 +533,16 @@ class Agent:
                 self.think(f"公式：{did}")
                 self.perform(do, target)
                 return None, did, "刷錢公式", "", do
+        rule = self.choice_rule(items)
+        if rule:
+            why, do, target = rule
+            did = f"點擊「{target['text']}」"
+            self.think(f"{why}：{target['text']}")
+            self.perform(do, target)
+            return None, did, why, "", do
         sig = signature(items)
+        # 嘗試新玩法的那幾輪，幹員和技能不照舊公式，交給 DeepSeek 想
+        fresh = self.plays.exploring(self.theme, self.mode) and self.kind(items) in ("招募", "技能")
         while True:
             step = self.formulas.find(self.theme, self.mode, sig, self.last, self.used)
             if not step:
@@ -458,6 +550,12 @@ class Agent:
             do, target = step["do"], None
             if do.get("quit") and not (self.mode == "money" and self.deposit_done):
                 self.used.add(id(step))
+                continue
+            if fresh and self.is_option(do.get("text", "")):
+                self.used.add(id(step))
+                continue
+            if do.get("text", "").endswith("分队") and do["text"] != self.squad:
+                self.used.add(id(step))  # 分隊由每輪的嘗試決定
                 continue
             if self.deposit_done and "投资" in do.get("text", ""):
                 self.used.add(id(step))
@@ -478,10 +576,6 @@ class Agent:
         """刷錢固定流程：投資到不能再存 → 放棄探索 → 重新開始。"""
         if has(items, FULL_WORD):
             raise Handback("存款已達上限，不用再刷了")
-        if has(items, "开始探索") and not has(items, "放弃探索") and self.deposit_done:
-            self.runs += 1
-            self.say(f"完成第 {self.runs} 輪，這輪存入約 {self.deposits} 次")
-            self.deposits = self.deposit_misses = 0
         if self.deposit_done:
             for it in items:
                 if any(w in simple(it["text"]) for w in GIVE_UP_WORDS):
@@ -497,6 +591,125 @@ class Agent:
                 if word in text and len(text) <= 8 and not self.blocked(it["text"]):
                     return f"點擊「{it['text']}」", {"text": text, "invest": 1}, it
         return None
+
+    @staticmethod
+    def kind(items):
+        """這個畫面在做哪一種選擇。"""
+        if has(items, "招募") or has(items, "助战"):
+            return "招募"
+        if has(items, "技能") and (has(items, "选择") or has(items, "更换")):
+            return "技能"
+        return ""
+
+    def choice_rule(self, items):
+        """優先招募的幹員、每輪的分隊與路線。回傳 (原因, 動作, 目標)。"""
+        if self.at_home(items):
+            return None
+        seen = {}
+        for it in self.clickable(items):
+            seen.setdefault(simple(it["text"]), it)
+
+        def go(why, text, kind, option):
+            return why, {"text": text, "choice": [kind, option]}, seen[text]
+        squads = [t for t in seen if t.endswith("分队") and 4 <= len(t) <= 8]
+        if len(squads) >= 2:
+            if self.squad:
+                return None
+            option = self.plays.pick(self.theme, self.mode, "分隊", squads)
+            new = self.plays.exploring(self.theme, self.mode)
+            return go("這輪試試不同分隊" if new else "用成績最好的分隊", option, "分隊", option)
+        star = STARS.get(self.theme)
+        if star and not self.got_star and self.kind(items) == "招募" and not has(items, "诡意行商"):
+            name = star["name"]
+            found = next((t for t in seen if name in t and len(t) <= 6), None)
+            if found and found not in self.tried:
+                return go("這個主題有專屬加成，優先招募", found, "招募", name)
+            if not found:
+                voucher = next((t for t in seen if star["voucher"] in t), None)
+                if voucher and voucher not in self.tried:
+                    return go("先拿能招募電弧的券", voucher, "招募券", star["voucher"])
+                # 特勤分隊已自帶電弧，不必佔用助戰
+                if self.squad != star["squad"]:
+                    if "更新列表" in seen and self.refreshes < 2:
+                        self.refreshes += 1
+                        return go("助戰還沒看到電弧，更新列表", "更新列表", "助戰", "更新列表")
+                    if "选择助战" in seen and has(items, star["class"]) and "选择助战" not in self.tried:
+                        return go("從助戰找滿練的電弧", "选择助战", "助戰", "选择助战")
+        nodes = [t for t in seen if t in NODES and t not in self.tried]
+        if len({t for t in seen if t in NODES}) >= 2 and nodes and not self.picked_node:
+            if self.mode == "money" and "诡意行商" in nodes:
+                return go("目標是商店", "诡意行商", "路線", "诡意行商")
+            if self.mode == "hard":
+                nodes = [n for n in nodes if n != "紧急作战"] or nodes
+            option = self.plays.pick(self.theme, self.mode, "路線", nodes)
+            return go("這輪走走看", option, "路線", option)
+        return None
+
+    @property
+    def picked_node(self):
+        """剛選了節點，接著要按進入，不要再換節點。"""
+        return bool(self.route) and self.last == f"點擊「{self.route[-1][1]}」" and self.route[-1][0] == "路線"
+
+    @staticmethod
+    def at_home(items):
+        return has(items, "开始探索") and not has(items, "分队") and not has(items, "招募")
+
+    def remember_choice(self, items, do):
+        if "choice" in do:
+            kind, option = do["choice"]
+            if kind == "分隊":
+                self.squad = option
+            elif kind == "路線":
+                self.nodes += 1
+            elif kind == "招募":
+                self.got_star = True
+            self.route.append([kind, option])
+        elif "text" in do and self.kind(items):
+            text = do["text"]
+            if self.is_option(text):
+                self.route.append([self.kind(items), text])
+
+    @staticmethod
+    def is_option(text):
+        """像幹員名或技能名的短文字；確認、返回這類按鈕不算選擇。"""
+        return 2 <= len(text) <= 8 and not any(
+            w in text for w in ("确认", "招募", "取消", "返回", "选择", "确定", "跳过", "继续", "编队"))
+
+    def check_run_end(self, items):
+        """回到主題首頁代表一輪結束：記下成績，並定期統整成方法。"""
+        if not self.at_home(items) or not (self.route or self.deposits or self.deposit_misses):
+            return
+        self.runs += 1
+        if self.mode == "money":
+            minutes = max((time.time() - self.began) / 60, 1)
+            score = round(self.deposits * 10 / minutes, 1)
+            self.say(f"完成第 {self.runs} 輪：存入約 {self.deposits} 次，每 10 分鐘約 {score}")
+        else:
+            score = self.nodes
+            self.say(f"完成第 {self.runs} 輪：走過 {score} 個節點")
+        self.plays.finish(self.theme, self.mode, self.route, score)
+        self.new_run()
+        if self.plays.of(self.theme, self.mode)["runs"] % 3 == 0:
+            self.make_method()
+        self.began = time.time()
+
+    def make_method(self):
+        """請 DeepSeek 把比較結果整理成一套方法，下一輪開始使用。"""
+        d = self.plays.of(self.theme, self.mode)
+        self.think("比較這幾輪的成績，整理成一套方法…")
+        meaning = "每 10 分鐘存入的源石錠" if self.mode == "money" else "走過的節點數"
+        system = ("你是《明日方舟》集成戰略教練。根據每輪的選擇與成績，整理出目前最好的方法："
+                  "分隊、招募、技能、路線各選什麼、為什麼。只根據資料，試過一次的只能說「還要再試」，"
+                  "不可編造。用繁體中文，200 字以內。")
+        user = json.dumps({"theme": self.theme, "mode": MODES[self.mode][0], "score_means": meaning,
+                           "facts": TIPS.get(self.theme, ""), "table": self.plays.table(self.theme, self.mode),
+                           "recent": d["recent"], "old_method": d["method"]}, ensure_ascii=False)
+        try:
+            reply = self.ask(self.cfg["model"], system, user, METHOD_SCHEMA, lambda _: self.guard())
+            d["method"] = str(reply["method"]).strip()[:600] or d["method"]
+            self.say(f"目前的{MODES[self.mode][0]}方法：{d['method']}")
+        except (ValueError, KeyError, TypeError):
+            self.say("這次沒有整理出方法，下次再試")
 
     def perform(self, do, target):
         self.guard()
@@ -515,6 +728,10 @@ class Agent:
             goal += "目前已經存完，請離開商店並放棄探索。"
         prompt = json.dumps({
             "theme": f"{self.theme}（畫面關鍵字 {word}，難度名稱 {level}）",
+            "facts": TIPS.get(self.theme, ""),
+            "method": self.plays.of(self.theme, self.mode)["method"],
+            "tried": self.plays.table(self.theme, self.mode),
+            "try_new": self.plays.exploring(self.theme, self.mode),
             "goal": goal, "player_note": self.cfg.get("goal", ""),
             "lessons": self.lessons, "recent": self.log[-6:],
             "screen": [it["text"] for it in items],

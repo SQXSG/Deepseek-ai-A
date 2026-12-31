@@ -60,7 +60,7 @@ def agent(win, replies, mode="auto", formulas=None, stop=None, **kw):
         return dict(zip(("action", "target", "reason"), r + ("r",)))
     cfg = {"model": "m", "theme": "歲的界園志異", "mode": mode, "goal": ""}
     a = b.Agent(win, lambda i: i.items, ask, cfg, [], formulas or b.Formulas(),
-                stop or threading.Event(), lambda t: None, delay=0,
+                stop or threading.Event(), None, lambda t: None, delay=0,
                 thumb=lambda i: "AAAA", **kw)
     a.asked = asked
     return a
@@ -188,6 +188,49 @@ a.run()
 assert not w.did, "gave up before depositing"
 w = Win({"m": [it("當前儲備餘額已達上限")]}, None, "m")
 assert "上限" in agent(w, [], mode="money").run()
+
+# 嘗試不同分隊，之後選成績最好的
+p = b.Plays()
+T1, M = "歲的界園志異", "money"
+for score in (5, 20, 8, 5, 21, 8):
+    pick = p.pick(T1, M, "分隊", ["指挥分队", "特勤分队", "后勤分队"])
+    p.finish(T1, M, [["分隊", pick]], {"指挥分队": 5, "特勤分队": 20, "后勤分队": 8}[pick])
+assert {c["n"] for c in p.of(T1, M)["stats"]["分隊"].values()} == {2}
+assert not p.exploring(T1, M) and p.pick(T1, M, "分隊", ["指挥分队", "特勤分队", "后勤分队"]) == "特勤分队"
+
+# 分隊一輪只選一次；優先抓電弧，沒有就找助戰；特勤分隊不佔用助戰
+squad = [it("指挥分队", 1, 1), it("后勤分队", 2, 2), it("确认", 3, 3)]
+own = [it("辅助招募"), it("选择助战", 5, 5), it("希望", 6, 6)]
+sup = [it("助战干员"), it("更新列表", 7, 7), it("塑心", 8, 8)]
+sup2 = [it("助战干员"), it("更新列表", 7, 7), it("电弧", 9, 9)]
+flow = {("sq", "指挥分队"): "sq2", ("sq2", "确认"): "own", ("own", "选择助战"): "sup",
+        ("sup", "更新列表"): "sup2", ("sup2", "电弧"): "done"}
+scr = {"sq": squad, "sq2": squad + [it("已选择", 4, 4)], "own": own, "sup": sup, "sup2": sup2, "done": [it("地图"), it("洪陆楼", 9, 9)]}
+w = Win(scr, lambda n, d: flow.get((n, d), n), "sq")
+a = agent(w, [("click", "2"), ("handback", "x")])
+assert a.run() == "x"
+assert w.did == ["指挥分队", "确认", "选择助战", "更新列表", "电弧"], w.did
+assert "facts" in a.asked[0] and "電弧" in a.asked[0] and a.got_star
+w = Win({"own": own}, None, "own")
+a = agent(w, [("handback", "x")])
+a.squad = "特勤分队"
+a.run()
+assert not w.did
+
+# 選了節點後不會一直換節點；刷錢優先走商店
+m = [it("作战", 1, 1), it("不期而遇", 2, 2), it("诡意行商", 3, 3)]
+w = Win({"m": m, "p": m + [it("进入", 4, 4)], "end": [it("充值")]}, lambda n, d: {"m": "p", "p": "end"}[n], "m")
+agent(w, [("click", "3")], mode="hard").run()
+assert w.did == ["作战", "进入"], w.did
+
+# 一輪結束會記錄成績，三輪後整理方法
+a = agent(Win(S, None, "a"), [], mode="money")
+a.ask = lambda *x: {"method": "選特勤分隊"}
+for _ in range(3):
+    a.route, a.deposits = [["分隊", "特勤分队"]], 20
+    a.check_run_end([it("开始探索")])
+d = a.plays.of(T1, M)
+assert d["runs"] == 3 and d["method"] == "選特勤分隊" and d["stats"]["分隊"]["特勤分队"]["n"] == 3
 
 a = agent(Win(S, None, "a"), [])
 a.log, a.ask = [1, 2, 3], lambda *x: {"lessons": ["a", " "]}

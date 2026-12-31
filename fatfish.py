@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 import checks
-from brain import KEYS, MODES, THEMES, Agent, Formulas, Handback, ask_ollama
+from brain import KEYS, MODES, THEMES, Agent, Formulas, Handback, Plays, ask_ollama
 
 HERE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("LOCALAPPDATA", str(HERE))) / "Fatfish"  # 設定與紀錄，更新時保留
@@ -16,6 +16,7 @@ CONFIG_FILE = DATA / "config.json"
 LESSON_FILE = DATA / "lessons.json"
 LOG_FILE = DATA / "runs.jsonl"
 FORMULA_FILE = DATA / "formulas.json"
+PLAY_FILE = DATA / "plays.json"
 
 DEFAULTS = {
     "hotkey": "P",
@@ -236,6 +237,7 @@ class App:
             self.cfg["mode"] = DEFAULTS["mode"]
         self.lessons = load(LESSON_FILE, [])
         self.formulas = Formulas(load(FORMULA_FILE, {}))
+        self.plays = Plays(load(PLAY_FILE, {}))
         self.mask = None  # 提示框位置，只有無法從截圖隱藏時才使用
         self.reader = Reader()
         self.win = GameWindow(self.cfg["window_titles"])
@@ -276,8 +278,10 @@ class App:
         self.goal = tk.Text(box, width=44, height=2)
         self.goal.insert("1.0", self.cfg["goal"])
         self.goal.grid(row=6, column=1)
-        tk.Button(box, text="儲存設定", command=self.save_settings).grid(
-            row=7, column=1, sticky="w", pady=6)
+        buttons = tk.Frame(box)
+        buttons.grid(row=7, column=1, sticky="w", pady=6)
+        tk.Button(buttons, text="儲存設定", command=self.save_settings).pack(side="left")
+        tk.Button(buttons, text="查看目前方法", command=self.show_method).pack(side="left", padx=8)
         self.logbox = tk.Text(box, width=54, height=7, state="disabled")
         self.logbox.grid(row=8, column=0, columnspan=2)
         self.show_learned()
@@ -460,9 +464,17 @@ class App:
             items = [i for i in items if not (m[0] <= i["x"] <= m[2] and m[1] <= i["y"] <= m[3])]
         return items
 
+    def show_method(self):
+        d = self.plays.of(self.cfg["theme"], self.cfg["mode"])
+        self.write(f"【{self.cfg['theme']}・{MODES[self.cfg['mode']][0]}】" +
+                   (d["method"] or "還沒有方法，完成 3 輪後會自動整理"))
+        for kind, options in self.plays.table(self.cfg["theme"], self.cfg["mode"]).items():
+            self.write(f"{kind}：" + "；".join(f"{o} {v}" for o, v in options.items()))
+
     def show_learned(self):
         steps, battles = self.formulas.count(self.cfg["theme"])
-        self.learned.config(text=f"這個主題已學會 {steps} 個步驟、{battles} 場戰鬥")
+        self.learned.config(text=f"這個主題已學會 {steps} 個步驟、{battles} 場戰鬥，"
+                                 f"這個模式試過 {self.plays.of(self.cfg['theme'], self.cfg['mode'])['runs']} 輪")
 
     def idle_text(self, note=""):
         self.status.config(text=f"{note}\n待命中：切到明日方舟，按 {self.cfg['hotkey']} 交給大肥魚".strip())
@@ -528,11 +540,12 @@ class App:
         think = lambda text: self.messages.append(("think", text))
         try:
             agent = Agent(self.win, self.read_screen, ask_ollama, dict(self.cfg), self.lessons,
-                          self.formulas, stop, say, think)
+                          self.formulas, stop, self.plays, say, think)
             try:
                 reason = agent.run()
             finally:  # 就算中途出錯，也保留已學會的公式
                 save(FORMULA_FILE, self.formulas.data)
+                save(PLAY_FILE, self.plays.data)
             self.messages.append(("learning", reason))
             say(f"已交還：{reason}")
             if agent.log:
