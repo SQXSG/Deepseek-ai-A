@@ -335,6 +335,39 @@ assert d["runs"] == 3 and d["method"] == "選特勤分隊" and d["stats"]["分�
 a = agent(Win(S, None, "a"), [])
 a.log, a.ask = [1, 2, 3], lambda *x: {"lessons": ["a", " "]}
 assert a.learn() == ["a"]
+# 模型回答文字而不是編號
+C = [it("指揮分隊"), it("特勤分隊")]
+assert [b.Agent.which(t, C) for t in ("1", "特勤分隊", "特勤分队", "1: 特勤分隊", "「指揮分隊」", "亂寫")] == ["1", "1", "1", "1", "0", "亂寫"]
+
+# 更新：版本比較、核對檔案內容
+import hashlib
+import io
+import tempfile
+import update
+from version import VERSION
+assert update.number("v1.1.0") > update.number("1.0.16") and b.json.loads(
+    (Path(update.__file__).parent / "docs/changelog.json").read_text(encoding="utf-8"))[0]["version"] == VERSION
+body = b"setup" * 1000
+rel = {"tag_name": "v9.0.0", "assets": [{"name": update.SETUP, "size": len(body),
+       "browser_download_url": update.FILES + "v9.0.0/" + update.SETUP,
+       "digest": "sha256:" + hashlib.sha256(body).hexdigest()}]}
+update.open_url = lambda url: io.BytesIO(b.json.dumps(rel).encode() if url == update.LATEST else body)
+info, seen = update.newest(), []
+folder = Path(tempfile.mkdtemp())
+assert info["version"] == "9.0.0" and update.download(info, folder, seen.append).read_bytes() == body and seen[-1] == 100
+body = b"tampered"
+try:
+    update.download(info, folder)
+    raise AssertionError("accepted a wrong file")
+except ValueError:
+    assert not (folder / update.SETUP).exists()
+rel["assets"][0]["browser_download_url"] = "https://example.com/x.exe"
+try:
+    update.newest()
+    raise AssertionError("accepted another site")
+except ValueError:
+    pass
+
 # 停止時立刻中斷還在等待的模型
 import socket
 srv = socket.create_server(("127.0.0.1", 0))

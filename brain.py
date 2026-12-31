@@ -1044,6 +1044,7 @@ class Agent:
             self.perform({"key": key}, None)
             return None, f"按 {key}", reason, "", {"key": key}
         if action == "click":
+            target = self.which(target, choices)
             if not target.isdecimal() or int(target) >= len(choices):
                 return None, f"點擊 {target}", reason, "沒有這個編號", None
             old = choices[int(target)]
@@ -1059,6 +1060,18 @@ class Agent:
             self.perform(do, now)
             return None, did, reason, "", do
         return None, action, reason, "未知動作", None
+
+    @staticmethod
+    def which(target, choices):
+        """模型有時會回答選項的文字而不是編號，換算回編號。"""
+        if target.isdecimal():
+            return target
+        name = simple(re.sub(r"^\s*\d+\s*[:：.、]\s*", "", target).strip("「」\"' "))
+        for i, c in enumerate(choices):
+            if name and simple(c["text"]) == name:
+                return str(i)
+        lead = re.match(r"\s*(\d+)\s*[:：.、]", target)
+        return lead.group(1) if lead else target
 
     def fight(self, items):
         thumb, speed = self.thumb(self.image), speed_label(items, self.image.size)

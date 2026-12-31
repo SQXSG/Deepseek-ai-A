@@ -1,15 +1,19 @@
 """大肥魚：把明日方舟視窗交給本機 DeepSeek（Ollama）操作。只支援 Windows。"""
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
+import webbrowser
 from datetime import datetime
 from functools import partial
 from pathlib import Path
 
 import checks
+import update
 from brain import KEYS, MODES, THEMES, Agent, Formulas, Handback, Plays, ask_ollama
+from version import VERSION
 from vision import Reader
 
 HERE = Path(__file__).resolve().parent
@@ -249,6 +253,7 @@ class App:
         self.lessons = load(LESSON_FILE, [])
         self.formulas = Formulas(load(FORMULA_FILE, {}))
         self.plays = Plays(load(PLAY_FILE, {}))
+        self.closing = False
         self.mask = None  # 提示框位置，只有無法從截圖隱藏時才使用
         self.reader = Reader()
         self.win = GameWindow(self.cfg["window_titles"])
@@ -256,7 +261,7 @@ class App:
         self.round, self.worker, self.learn_cancel = 0, None, threading.Event()
 
         root = self.root = tk.Tk()
-        root.title("大肥魚控制台")
+        root.title("大肥魚控制台")  # 安裝測試依這個標題找視窗
         root.resizable(False, False)
         if (HERE / "fatfish.ico").exists():
             root.iconbitmap(str(HERE / "fatfish.ico"))
@@ -292,14 +297,19 @@ class App:
         self.goal.grid(row=6, column=1)
         buttons = tk.Frame(box)
         buttons.grid(row=7, column=1, sticky="w", pady=6)
-        self.go = tk.Button(buttons, text="交給大肥魚", command=self.start_from_panel,
-                            bg="#3159e0", fg="white")
-        self.go.pack(side="left")
-        self.halt_button = tk.Button(buttons, text="停止", state="disabled", bg="#d93025", fg="white",
+        self.halt_button = tk.Button(buttons, text="停止", state="disabled", bg="#3159e0", fg="white",
+                                     disabledforeground="#b9c8f7", width=6,
                                      command=lambda: self.finish("你按了停止"))
-        self.halt_button.pack(side="left", padx=8)
+        self.halt_button.pack(side="left", padx=(0, 8))
         tk.Button(buttons, text="儲存設定", command=self.save_settings).pack(side="left")
         tk.Button(buttons, text="查看目前方法", command=self.show_method).pack(side="left", padx=8)
+        tk.Button(buttons, text="一鍵刪除", bg="#d93025", fg="white",
+                  command=self.ask_delete).pack(side="left")
+        about = tk.Frame(box)
+        about.grid(row=10, column=0, columnspan=2, sticky="we", pady=(6, 0))
+        tk.Label(about, text=f"版本 {VERSION}").pack(side="left")
+        self.update_button = tk.Button(about, text="更新版本", command=self.ask_update)
+        self.update_button.pack(side="right")
         fights = tk.Frame(box)
         fights.grid(row=8, column=1, sticky="w")
         self.pause_think = tk.BooleanVar(value=self.cfg["pause_think"])
@@ -313,7 +323,8 @@ class App:
         self.show_learned()
         self.make_overlay()
         self.idle_text()
-        root.protocol("WM_DELETE_WINDOW", self.close)
+        for window in (root, self.overlay, self.grip):
+            window.protocol("WM_DELETE_WINDOW", self.close)
         root.after(30, self.tick)
         threading.Thread(target=self.watch, daemon=True).start()
 
@@ -462,7 +473,7 @@ class App:
         move.bind("<ButtonPress-1>", self.grab)
         move.bind("<B1-Motion>", self.drag_overlay)
         move.bind("<ButtonRelease-1>", lambda e: save(CONFIG_FILE, self.cfg))
-        tk.Button(g, text="停止", bg="#d93025", fg="white", relief="flat", padx=10,
+        tk.Button(g, text="停止", bg="#3159e0", fg="white", relief="flat", padx=10,
                   font=("Microsoft JhengHei UI", 10, "bold"),
                   command=lambda: self.finish("你按了停止")).pack(fill="x")
 
@@ -583,6 +594,11 @@ class App:
             elif kind == "ended":
                 if current:
                     self.finish(value)
+            elif kind == "updated":
+                if value:
+                    self.install_update(value)
+                    return self.root.after(30, self.tick)
+                self.update_button.config(state="normal")
             elif kind == "learned":
                 self.write(value)
                 self.show_learned()
@@ -595,27 +611,105 @@ class App:
         self.stop.set()
         self.state = "idle"
         self.show_overlay("")
-        self.go.config(state="normal")
         self.halt_button.config(state="disabled")
         self.idle_text(f"已停止：{reason}")
 
-    def start_from_panel(self):
-        """從控制台開始：先把遊戲視窗叫到最上層。"""
-        hwnd = self.win.find()
-        if not hwnd:
-            self.write("還沒找到明日方舟視窗，請先啟動遊戲")
+    # 刪除學習紀錄 ---------------------------------------------------------
+    def ask_delete(self):
+        """先確認範圍再刪除；設定不受影響，並保留最近一次的備份。"""
+        if self.state != "idle":
+            self.write("請先停止操作，再刪除")
             return
-        u, h = self.win.u, self.win.w.HWND(hwnd)
-        if u.IsIconic(h):
-            u.ShowWindow(h, 9)
-        u.SetForegroundWindow(h)
-        self.root.after(400, self.try_start)
+        tk, theme = self.tk, self.cfg["theme"]
+        d = tk.Toplevel(self.root, padx=20, pady=16)
+        d.title("一鍵刪除")
+        d.transient(self.root)
+        d.resizable(False, False)
+        steps, battles = self.formulas.count(theme)
+        tk.Label(d, justify="left", text=(
+            f"要刪除哪些學習紀錄？\n\n只刪「{theme}」：{steps} 個步驟、{battles} 場戰鬥和嘗試成績\n"
+            "全部刪除：所有主題的紀錄，以及整理過的經驗\n\n"
+            "設定會保留。刪除前會備份一份，下次刪除時覆蓋。")).pack(anchor="w")
+        row = tk.Frame(d)
+        row.pack(anchor="e", pady=(14, 0))
 
-    def try_start(self):
-        if self.state == "idle" and self.win.attach():
-            self.start()
-        elif self.state == "idle":
-            self.write(f"請點一下遊戲畫面，再按 {self.cfg['hotkey']}")
+        def choose(everything):
+            d.destroy()
+            self.delete_learned(everything)
+        tk.Button(row, text="取消", command=d.destroy).pack(side="left")
+        tk.Button(row, text="只刪這個主題", command=lambda: choose(False)).pack(side="left", padx=8)
+        tk.Button(row, text="全部刪除", bg="#d93025", fg="white",
+                  command=lambda: choose(True)).pack(side="left")
+        d.grab_set()
+
+    def delete_learned(self, everything):
+        self.learn_cancel.set()  # 背景還在整理經驗的話先放棄，避免刪完又寫回來
+        if self.worker:
+            self.worker.join(5)
+        backup = DATA / "backup"
+        backup.mkdir(parents=True, exist_ok=True)
+        for path, data in ((FORMULA_FILE, self.formulas.data), (PLAY_FILE, self.plays.data),
+                           (LESSON_FILE, self.lessons)):
+            save(backup / path.name, data)
+        if everything:
+            self.formulas.data.clear()
+            self.plays.data.clear()
+            self.lessons = []
+            LOG_FILE.unlink(missing_ok=True)
+        else:
+            self.formulas.data.pop(self.cfg["theme"], None)
+            self.plays.data.pop(self.cfg["theme"], None)
+        save(FORMULA_FILE, self.formulas.data)
+        save(PLAY_FILE, self.plays.data)
+        save(LESSON_FILE, self.lessons)
+        self.show_learned()
+        self.write("已刪除" + ("全部學習紀錄" if everything else f"「{self.cfg['theme']}」的學習紀錄") +
+                   f"，備份在 {backup}")
+
+    # 更新 -----------------------------------------------------------------
+    def ask_update(self):
+        from tkinter import messagebox
+        if not messagebox.askokcancel(
+                "更新版本", f"目前版本是 {VERSION}。\n\n要前往網站檢查更新嗎？\n"
+                "有新版時會自動下載，關閉大肥魚並完成更新。", parent=self.root):
+            return
+        webbrowser.open(update.SITE)
+        self.finish("準備更新")
+        self.update_button.config(state="disabled")
+        threading.Thread(target=self.fetch_update, daemon=True).start()
+
+    def fetch_update(self):
+        def post(kind, value):
+            self.messages.append((kind, value, 0))
+        try:
+            post("log", "正在檢查更新…")
+            info = update.newest()
+            if update.number(info["version"]) <= update.number(VERSION):
+                post("log", f"已經是最新版（{VERSION}）")
+                post("updated", None)
+                return
+            post("log", f"找到新版 {info['version']}，開始下載")
+            shown = [-25]
+
+            def progress(percent):
+                if percent - shown[0] >= 25:
+                    shown[0] = percent
+                    post("log", f"下載 {percent}%")
+            post("updated", update.download(info, DATA / "update", progress))
+        except Exception as e:  # 網路、權限或檔案問題都要說明，並能再試
+            post("log", f"更新失敗：{e}。可以改從網站手動下載")
+            post("updated", None)
+
+    def install_update(self, path):
+        """啟動安裝檔後關閉自己；安裝完成會自動重新打開。"""
+        self.write("下載完成，正在關閉並更新…")
+        try:
+            subprocess.Popen([str(path), "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/UPDATE=1"])
+        except OSError as e:
+            self.write(f"無法啟動安裝檔：{e}")
+            self.update_button.config(state="normal")
+            return
+        self.root.after(300, self.close)
 
     def start(self):
         self.learn_cancel.set()  # 還在整理上次的經驗就先放棄，優先開始
@@ -625,7 +719,6 @@ class App:
         key, mode = self.cfg["hotkey"], self.cfg["mode"]
         doing = "大肥魚正在學習" if mode == "watch" else "大肥魚正在操作"
         self.status.config(text=f"{doing}（{MODES[mode][0]}），按 {key} 停止")
-        self.go.config(state="disabled")
         self.halt_button.config(state="normal")
         self.show_overlay(f"{doing}　按 {key} 停止")
         args = (self.stop, self.learn_cancel, self.round, self.worker)
@@ -669,6 +762,12 @@ class App:
     def close(self):
         self.stop.set()
         self.learn_cancel.set()
+        if self.closing:
+            return
+        self.closing = True
+        self.show_overlay("")
+        if self.worker:
+            self.worker.join(4)  # 讓學到的東西先存檔
         self.root.destroy()
 
 
@@ -733,6 +832,7 @@ def main():
         return
     try:
         App().root.mainloop()
+        os._exit(0)  # 不等背景執行緒，確保程式真的結束
     except Exception as e:
         box(None, f"無法啟動：{type(e).__name__}: {e}", "大肥魚", 0x10)
         raise

@@ -149,12 +149,22 @@ try:
     assert app.cfg["mode"] == "hard", "settings locked after stopping"
     slow.clear()
     began = time.time()
-    app.start_from_panel()
+    app.win.u.SetForegroundWindow(app.win.w.HWND(app.win.find()))
+    assert pump(app.win.attach, 15)
+    app.start()
     count = len(asked)
     assert pump(lambda: len(asked) > count, 15), "could not start again after stopping"
     print("restart after stop:", round(time.time() - began, 1), "s")
     app.finish("test")
     game.kill()
+    # 4. 一鍵刪除：清空並保留備份
+    app.formulas.learn(app.cfg["theme"], "watch", ["甲畫面", "乙畫面"], "", {"text": "甲"})
+    app.ask_delete()
+    app.root.update()
+    app.delete_learned(True)
+    assert app.formulas.count(app.cfg["theme"]) == (0, 0) and app.lessons == []
+    assert json.loads((fatfish.DATA / "backup/formulas.json").read_text(encoding="utf-8"))
+    assert fatfish.CONFIG_FILE.exists()
     print("E2E OK")
     code = 0
 except Exception as e:

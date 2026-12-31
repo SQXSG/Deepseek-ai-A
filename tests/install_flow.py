@@ -78,5 +78,45 @@ time.sleep(2)
 os.startfile(link)
 if not wait(lambda: window("大肥魚控制台"), 60):
     fail("shortcut did not open the app")
+
+
+def pids():
+    out = subprocess.run(["tasklist", "/fi", "imagename eq Fatfish.exe", "/fo", "csv", "/nh"],
+                         capture_output=True, text=True).stdout
+    return {line.split('","')[1] for line in out.splitlines() if "Fatfish.exe" in line}
+
+
+# 手動更新，大肥魚還開著：詢問後關閉，再繼續安裝
+time.sleep(4)
+old = pids()
+subprocess.Popen(["dist\\Fatfish-Setup.exe"])
+u.FindWindowExW.restype = ctypes.c_void_p
+if not wait(lambda: u.FindWindowW("#32770", None), 30):
+    fail("no question about closing the running app")
+time.sleep(1)
+pyautogui.screenshot("screens/3-close.png")
+texts()
+u.SetForegroundWindow(ctypes.c_void_p(u.FindWindowW("#32770", None)))
+time.sleep(0.5)
+pyautogui.press("enter")
+if not wait(lambda: not pids() & old, 30):
+    fail("running app was not closed")
+if not wait(lambda: window("安裝大肥魚"), 30):
+    fail("setup did not continue")
+time.sleep(2)
+u.SetForegroundWindow(ctypes.c_void_p(window("安裝大肥魚")))
+time.sleep(0.5)
+pyautogui.hotkey("alt", "i")
+if not wait(lambda: window("大肥魚控制台"), 180):
+    fail("app did not reopen after manual update")
+print("MANUAL UPDATE OK")
+
+# 從程式裡更新：不用按任何按鈕，會自己關閉、安裝、重新打開
+time.sleep(4)
+old = pids()
+subprocess.run(["dist\\Fatfish-Setup.exe", "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/UPDATE=1"], check=True)
+if not wait(lambda: pids() and not pids() & old and window("大肥魚控制台"), 60):
+    fail("app did not reopen after self update")
+print("SELF UPDATE OK")
 subprocess.run(["taskkill", "/f", "/im", "Fatfish.exe"], check=True)
 print("INSTALL FLOW OK")

@@ -9,7 +9,7 @@ AppName=大肥魚
 AppVersion={#AppVersion}
 AppVerName=大肥魚
 AppPublisher=SQXSG
-AppMutex=FatfishController
+CloseApplications=no
 DefaultDirName={localappdata}\Programs\Fatfish
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
@@ -61,8 +61,6 @@ StatusSavingUninstall=正在儲存移除資訊…
 StatusRunProgram=正在完成安裝…
 ExitSetupTitle=取消安裝
 ExitSetupMessage=安裝還沒完成，確定要取消嗎？
-SetupAppRunningError=%1正在執行。%n%n請先關閉它，再按「確定」繼續。
-UninstallAppRunningError=%1正在執行。%n%n請先關閉它，再按「確定」繼續。
 UninstallAppFullTitle=移除%1
 UninstallAppTitle=移除
 ConfirmUninstall=確定要移除%1嗎？
@@ -84,3 +82,93 @@ Name: "{userprograms}\大肥魚"; Filename: "{app}\Fatfish.exe"; WorkingDir: "{a
 
 [Run]
 Filename: "{app}\Fatfish.exe"; Flags: nowait skipifsilent
+; 從大肥魚裡按「更新版本」時，安裝完自動重新打開
+Filename: "{app}\Fatfish.exe"; Flags: nowait skipifnotsilent; Check: FromApp
+
+[Code]
+function FromApp: Boolean;
+begin
+  Result := ExpandConstant('{param:UPDATE|0}') = '1';
+end;
+
+function Running: Boolean;
+begin
+  Result := CheckForMutexes('FatfishController');
+end;
+
+function WaitClosed(Seconds: Integer): Boolean;
+var
+  I: Integer;
+begin
+  for I := 1 to Seconds * 5 do
+  begin
+    if not Running then Break;
+    Sleep(200);
+  end;
+  Result := not Running;
+end;
+
+{ 先請它自己關閉並存檔，沒有反應才強制結束 }
+function CloseFatfish: Boolean;
+var
+  Code: Integer;
+  Kill: String;
+begin
+  Kill := ExpandConstant('{sys}\taskkill.exe');
+  Exec(Kill, '/IM Fatfish.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Result := WaitClosed(8);
+  if not Result then
+  begin
+    Exec(Kill, '/F /IM Fatfish.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    Result := WaitClosed(4);
+  end;
+  if (not Result) and (not WizardSilent) then
+  begin
+    { 大肥魚以系統管理員執行時，需要相同權限才能關閉 }
+    ShellExec('runas', Kill, '/F /IM Fatfish.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    Result := WaitClosed(4);
+  end;
+end;
+
+function AskClose(Question: String): Boolean;
+begin
+  Result := True;
+  if not Running then Exit;
+  if FromApp then
+    if WaitClosed(8) then Exit;
+  if not (WizardSilent or FromApp) then
+    if MsgBox(Question, mbConfirmation, MB_YESNO) <> IDYES then
+    begin
+      Result := False;
+      Exit;
+    end;
+  Result := CloseFatfish;
+  if not Result then
+    SuppressibleMsgBox('無法關閉大肥魚。請從工作管理員結束 Fatfish.exe，再試一次。', mbError, MB_OK, IDOK);
+end;
+
+function InitializeSetup: Boolean;
+begin
+  Result := AskClose('大肥魚正在執行。' + #13#10#13#10 + '要關閉它並繼續更新嗎？學習紀錄會先存檔。');
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if not AskClose('大肥魚又被打開了。' + #13#10#13#10 + '要關閉它並繼續更新嗎？') then
+    Result := '大肥魚還在執行，沒有更新。';
+end;
+
+function InitializeUninstall: Boolean;
+var
+  Code: Integer;
+begin
+  Result := True;
+  if not Running then Exit;
+  Result := UninstallSilent or (MsgBox('大肥魚正在執行。要關閉它並移除嗎？', mbConfirmation, MB_YESNO) = IDYES);
+  if Result then
+  begin
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM Fatfish.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    Result := WaitClosed(5);
+  end;
+end;

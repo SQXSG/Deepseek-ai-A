@@ -38,6 +38,10 @@ a{color:inherit;text-underline-offset:4px}
 .modes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));gap:14px;margin:18px 0}
 .modes div{background:var(--foam);border:1px solid var(--line);border-radius:14px;padding:18px 20px}
 .modes p{margin:6px 0 0}
+.ver{display:grid;grid-template-columns:150px minmax(0,1fr);gap:4px 24px;padding:18px 0;border-top:1px solid var(--line)}
+.ver h3{font-size:1.3rem}.ver span{color:var(--muted);font-size:.95rem}.ver ul{margin:0;padding-left:1.2em}
+.ver b{display:inline-block;background:var(--fish);color:#fff;font-size:.8rem;border-radius:6px;padding:1px 8px;margin-left:8px;vertical-align:middle}
+@media(max-width:560px){.ver{grid-template-columns:minmax(0,1fr)}}
 .node{position:absolute;border:2px solid #6d86cc;border-radius:10px;padding:8px 16px;transform:translate(-50%,-50%);transition:background .2s,color .2s}
 .node.hit{background:var(--fish);border-color:var(--fish);color:#fff;font-weight:700}
 .fish{position:absolute;width:128px;left:0;top:0;transform:translate(20px,170px);transition:transform .9s cubic-bezier(.4,0,.2,1)}
@@ -72,7 +76,8 @@ footer{padding-top:24px;padding-bottom:48px;color:var(--muted)}
   <div class="actions">
     <a class="get" href="https://github.com/SQXSG/Deepseek-ai-A/releases/latest/download/Fatfish-Setup.exe">下載 Windows 安裝檔</a>
     <a href="#install">看安裝教學</a>
-    <span class="meta">約 92 MB，適用 64 位元 Windows 10、11</span>
+    <a href="#changelog">更新日誌</a>
+    <span class="meta"><span id="newest"></span>約 92 MB，適用 64 位元 Windows 10、11</span>
   </div>
   </div>
   <img src="mascot.svg" alt="藍白配色的 Q 版胖魚，正在吐泡泡">
@@ -151,10 +156,16 @@ footer{padding-top:24px;padding-bottom:48px;color:var(--muted)}
   </div>
 </section>
 
+<section id="changelog">
+  <h2>更新日誌</h2>
+  <p>你的版本寫在大肥魚視窗的左下角。按旁邊的「更新版本」，它會自動下載並更新。</p>
+  <div id="log"><p>更新日誌載入中。也可以到 <a href="https://github.com/SQXSG/Deepseek-ai-A/releases">GitHub 版本列表</a>查看。</p></div>
+</section>
+
 <section>
   <h2>遇到問題</h2>
   <details><summary>按 P 沒有反應</summary><p>先點一下遊戲畫面再按。仍然沒反應時，看「操作權限」是不是紅燈，是的話按「修正」。</p></details>
-  <details><summary>怎麼更新或移除</summary><p>更新時先關掉大肥魚，再執行新的安裝檔，設定和學習紀錄會保留。要移除時，到 Windows「設定」的應用程式清單，選「大肥魚」解除安裝。</p></details>
+  <details><summary>怎麼更新或移除</summary><p>按大肥魚視窗下方的「更新版本」就會自動更新。也可以下載新的安裝檔，如果大肥魚還開著，它會問你要不要關閉。設定和學習紀錄都會保留。要移除時，到 Windows「設定」的應用程式清單，選「大肥魚」解除安裝。</p></details>
   <details><summary>一鍵啟動找不到明日方舟</summary><p>按「遊戲位置」，選擇明日方舟、鷹角啟動器或模擬器的捷徑，只要選一次。如果打開的是啟動器，還要在裡面按開始遊戲，燈才會變綠。</p></details>
   <details><summary>我用的是模擬器，或視窗標題不同</summary><p>先按一次「儲存設定」，再按 Win + R，輸入 <code>notepad %LOCALAPPDATA%\Fatfish\config.json</code>，把 <code>window_titles</code> 改成和視窗標題完全相同的文字，然後重新啟動。</p></details>
   <details><summary>顯示連不上 Ollama</summary><p>按 Ollama 旁邊的「啟動」，等燈變綠後再試一次。</p></details>
@@ -185,6 +196,17 @@ function toggle(){
 }
 btn.onclick=toggle;
 addEventListener('keydown',e=>{if(e.key.toLowerCase()==='p'&&!e.repeat&&!e.ctrlKey&&!e.metaKey&&!e.altKey)toggle()});
+(async()=>{try{
+  const list=await (await fetch('changelog.json',{cache:'no-cache'})).json();
+  document.getElementById('newest').textContent='最新版 '+list[0].version+'，';
+  document.getElementById('log').replaceChildren(...list.map((v,k)=>{
+    const d=document.createElement('div'),a=document.createElement('div'),h=document.createElement('h3'),t=document.createElement('span'),u=document.createElement('ul');
+    d.className='ver';h.textContent=v.version;t.textContent=v.date;
+    if(!k){const n=document.createElement('b');n.textContent='最新';h.append(n)}
+    v.changes.forEach(c=>{const li=document.createElement('li');li.textContent=c;u.append(li)});
+    a.append(h,t);d.append(a,u);return d}));
+  if(location.hash==='#changelog')document.getElementById('changelog').scrollIntoView();
+}catch{}})();
 const rows=[...document.querySelectorAll('#pad li')],hint=document.getElementById('hint'),start=document.getElementById('start'),off=rows.map(r=>r.lastElementChild.textContent);
 start.onclick=()=>{
   if(rows.at(-1).classList.contains('ok')){rows.forEach((r,k)=>{r.classList.remove('ok');r.lastElementChild.textContent=off[k]});hint.textContent='請先啟動明日方舟';start.textContent='一鍵啟動（示意）';return}
