@@ -1,36 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 340">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 280">
+<defs><clipPath id="b"><path d="M22 152C22 82 78 40 142 40s118 46 118 110-54 106-120 106S22 218 22 152z"/></clipPath>
+<linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7fa0ff"/><stop offset="1" stop-color="#4a70f5"/></linearGradient></defs>
 <g stroke-linecap="round" stroke-linejoin="round">
-<!-- fish -->
-<path d="M252 262l50-36q-10 40 2 74z" fill="#e65f18"/>
-<ellipse cx="160" cy="268" rx="112" ry="62" fill="#ff7a2f"/>
-<path d="M60 290q96 44 200 4-34 42-102 42-66 0-98-46z" fill="#ffe0c4"/>
-<path d="M186 268q38-8 42 18-28 14-48-2z" fill="#e65f18"/>
-<circle cx="92" cy="252" r="14" fill="#fff"/><circle cx="88" cy="254" r="7" fill="#17306e"/>
-<path d="M56 284q12 10 26 1" fill="none" stroke="#17306e" stroke-width="5"/>
-<!-- body -->
-<path d="M122 186q38-22 76 0l12 48q-50 24-100 0z" fill="#3159e0"/>
-<path d="M150 180h20l4 58h-28z" fill="#fff"/>
-<path d="M124 232q-16 14-8 32M196 232q18 12 12 32" stroke="#3159e0" stroke-width="24" fill="none"/>
-<path d="M112 266h14M202 266h14" stroke="#fff" stroke-width="18"/>
-<!-- arms and gamepad -->
-<path d="M126 196q-14 18 10 26M194 196q14 18-10 26" stroke="#3159e0" stroke-width="18" fill="none"/>
-<rect x="132" y="208" width="56" height="28" rx="14" fill="#17306e"/>
-<path d="M146 217v10M141 222h10" stroke="#fff" stroke-width="4"/><circle cx="170" cy="225" r="4" fill="#ff7a2f"/><circle cx="178" cy="218" r="4" fill="#ffd34d"/>
-<circle cx="134" cy="222" r="9" fill="#ffe2d0"/><circle cx="186" cy="222" r="9" fill="#ffe2d0"/>
-<!-- hair back, buns -->
-<circle cx="84" cy="52" r="26" fill="#6b3f2a"/><circle cx="236" cy="52" r="26" fill="#6b3f2a"/>
-<ellipse cx="160" cy="110" rx="94" ry="86" fill="#6b3f2a"/>
-<!-- face -->
-<ellipse cx="160" cy="124" rx="78" ry="66" fill="#ffe2d0"/>
-<path d="M80 118q0-74 80-78 80 4 80 78-18-12-26-36-14 22-38 26 4-12 2-20-24 24-62 24 6-8 6-16-24 6-42 22z" fill="#7d4b32"/>
-<!-- goggles -->
-<path d="M72 74q88-46 176 0" fill="none" stroke="#17306e" stroke-width="12"/>
-<rect x="104" y="36" width="52" height="38" rx="17" fill="#a9d8ff" stroke="#fff" stroke-width="7"/>
-<rect x="164" y="36" width="52" height="38" rx="17" fill="#a9d8ff" stroke="#fff" stroke-width="7"/>
-<path d="M116 58l12-12M176 58l12-12" stroke="#fff" stroke-width="5"/>
-<!-- features -->
-<ellipse cx="126" cy="134" rx="12" ry="16" fill="#3b2418"/><ellipse cx="194" cy="134" rx="12" ry="16" fill="#3b2418"/>
-<circle cx="130" cy="128" r="5" fill="#fff"/><circle cx="198" cy="128" r="5" fill="#fff"/>
-<ellipse cx="106" cy="156" rx="11" ry="6" fill="#ffb3a3"/><ellipse cx="214" cy="156" rx="11" ry="6" fill="#ffb3a3"/>
-<path d="M149 156q11 16 22 0z" fill="#b8433a"/>
+<path d="M240 150C256 116 284 92 304 98c14 5 4 32-10 50 16 14 28 42 14 50-20 8-52-14-68-48z" fill="#3159e0"/>
+<path d="M270 138l20-20M272 158l22 20" stroke="#9db7ff" stroke-width="6"/>
+<path d="M104 50C108 18 136 4 156 12c4 10 2 16 0 20 16-6 34 0 38 10 0 12-8 20-16 26z" fill="#3159e0"/>
+<path d="M22 152C22 82 78 40 142 40s118 46 118 110-54 106-120 106S22 218 22 152z" fill="url(#g)"/>
+<g clip-path="url(#b)"><ellipse cx="116" cy="246" rx="112" ry="62" fill="#fff"/>
+<path d="M206 96q14 10 28 0M194 122q14 10 28 0M222 122q14 10 28 0" fill="none" stroke="#a9c0ff" stroke-width="6"/>
+<ellipse cx="96" cy="62" rx="34" ry="10" fill="#fff" opacity=".45" transform="rotate(-24 96 62)"/></g>
+<path d="M186 166c26-10 50 2 50 20 0 16-26 24-46 12-12-8-14-26-4-32z" fill="#3159e0"/>
+<path d="M206 180l16 4" stroke="#9db7ff" stroke-width="6"/>
+<ellipse cx="70" cy="134" rx="19" ry="24" fill="#17306e"/><ellipse cx="140" cy="134" rx="19" ry="24" fill="#17306e"/>
+<circle cx="77" cy="124" r="8" fill="#fff"/><circle cx="147" cy="124" r="8" fill="#fff"/>
+<circle cx="64" cy="146" r="4" fill="#fff"/><circle cx="134" cy="146" r="4" fill="#fff"/>
+<ellipse cx="46" cy="168" rx="14" ry="8" fill="#ffb0c0"/><ellipse cx="166" cy="168" rx="14" ry="8" fill="#ffb0c0"/>
+<path d="M92 164q7 9 13 0 7 9 14 0" fill="none" stroke="#17306e" stroke-width="6"/>
+<circle cx="30" cy="52" r="11" fill="none" stroke="#8fb0ff" stroke-width="5"/><circle cx="54" cy="24" r="6" fill="none" stroke="#8fb0ff" stroke-width="4"/>
 </g></svg>

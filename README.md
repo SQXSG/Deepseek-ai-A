@@ -14,7 +14,7 @@
 
 程式安裝在 `%LOCALAPPDATA%\Fatfish`。要移除時，刪除這個資料夾和桌面捷徑。
 
-想更換網站的小人，替換 `docs/mascot.svg` 即可。
+想更換網站的圖案，替換 `docs/mascot.svg` 即可。
 
 ## 限制
 
