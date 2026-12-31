@@ -29,6 +29,7 @@ a{color:inherit;text-underline-offset:4px}
 .hero p{font-size:1.15rem;margin:18px 0 26px}
 .get{display:inline-block;background:var(--fish);color:var(--foam);text-decoration:none;font-weight:700;font-size:1.1rem;padding:14px 26px;border-radius:12px}
 .get:hover{background:#2446b5}
+.meta{flex-basis:100%;color:var(--muted);font-size:.95rem}
 .actions{display:flex;flex-wrap:wrap;gap:14px 24px;align-items:center}
 .stage{position:relative;background:var(--deep);border-radius:18px;height:340px;overflow:hidden;margin:12px 0 10px;color:var(--foam)}
 .banner{position:absolute;top:0;left:50%;transform:translate(-50%,-110%);background:var(--fish);color:#fff;font-weight:800;padding:8px 20px;border-radius:0 0 12px 12px;white-space:nowrap;transition:transform .35s}
@@ -65,8 +66,9 @@ footer{padding-top:24px;padding-bottom:48px;color:var(--muted)}
   <h1>按一下 P，<br>換大肥魚來玩</h1>
   <p>大肥魚讓你電腦裡的 DeepSeek 操作明日方舟。它讀畫面上的字、點選項、按快捷鍵。再按一次 P，控制權就還給你。</p>
   <div class="actions">
-    <a class="get" href="https://github.com/SQXSG/Deepseek-ai-A/archive/refs/heads/main.zip">下載 Windows 版（ZIP）</a>
+    <a class="get" href="https://github.com/SQXSG/Deepseek-ai-A/releases/latest/download/Fatfish-Setup.exe">下載 Windows 安裝檔</a>
     <a href="#install">看安裝教學</a>
+    <span class="meta">約 92 MB，適用 64 位元 Windows 10、11</span>
   </div>
   </div>
   <img src="mascot.svg" alt="藍白配色的 Q 版胖魚，正在吐泡泡">
@@ -85,15 +87,16 @@ footer{padding-top:24px;padding-bottom:48px;color:var(--muted)}
 <section id="install">
   <h2>三步裝好</h2>
   <ol class="steps">
-    <li><div><h3>安裝 Python</h3><p>從 <a href="https://www.python.org/downloads/">python.org</a> 下載 3.10 到 3.13 的 64 位元版本。安裝時勾選「Add python.exe to PATH」。</p></div></li>
-    <li><div><h3>下載並解壓縮</h3><p>下載 <a href="https://github.com/SQXSG/Deepseek-ai-A/archive/refs/heads/main.zip">ZIP</a>，按右鍵選「解壓縮全部」。直接在 ZIP 裡執行會無法安裝。</p></div></li>
-    <li><div><h3>雙擊 install.bat，按「確認安裝」</h3><p>它會自動安裝需要的套件，並在桌面建立「大肥魚」捷徑。安裝完成後，解壓縮的資料夾可以刪除。</p></div></li>
+    <li><div><h3>下載並打開安裝檔</h3><p>下載 <a href="https://github.com/SQXSG/Deepseek-ai-A/releases/latest/download/Fatfish-Setup.exe">Fatfish-Setup.exe</a>，到「下載」資料夾點兩下。</p></div></li>
+    <li><div><h3>按「確認安裝」</h3><p>不需要另外安裝 Python，也不用解壓縮。</p></div></li>
+    <li><div><h3>大肥魚自動打開</h3><p>桌面同時會出現「大肥魚」捷徑，以後從這裡啟動。</p></div></li>
   </ol>
+  <p>這個安裝檔沒有付費的數位簽章，Windows 可能顯示「已保護您的電腦」。確認是從本站下載後，按「其他資訊」，再按「仍要執行」。</p>
 </section>
 
 <section id="use">
   <h2>開始使用</h2>
-  <p>打開桌面的「大肥魚」，按「一鍵啟動」。還缺什麼，最上面會告訴你。</p>
+  <p>在大肥魚裡按「一鍵啟動」。還缺什麼，最上面會告訴你。</p>
   <div class="pad" id="pad">
     <p class="hint" id="hint" aria-live="polite">請先啟動明日方舟</p>
     <ul>
@@ -125,6 +128,7 @@ footer{padding-top:24px;padding-bottom:48px;color:var(--muted)}
 <section>
   <h2>遇到問題</h2>
   <details><summary>按 P 沒有反應</summary><p>先點一下遊戲畫面再按。仍然沒反應時，看「操作權限」是不是紅燈，是的話按「修正」。</p></details>
+  <details><summary>怎麼更新或移除</summary><p>更新時先關掉大肥魚，再執行新的安裝檔，設定和學習紀錄會保留。要移除時，到 Windows「設定」的應用程式清單，選「大肥魚」解除安裝。</p></details>
   <details><summary>一鍵啟動找不到明日方舟</summary><p>按「遊戲位置」，選擇明日方舟、鷹角啟動器或模擬器的捷徑，只要選一次。如果打開的是啟動器，還要在裡面按開始遊戲，燈才會變綠。</p></details>
   <details><summary>我用的是模擬器，或視窗標題不同</summary><p>先按一次「儲存設定」，再按 Win + R，輸入 <code>notepad %LOCALAPPDATA%\Fatfish\config.json</code>，把 <code>window_titles</code> 改成和視窗標題完全相同的文字，然後重新啟動。</p></details>
   <details><summary>顯示連不上 Ollama</summary><p>按 Ollama 旁邊的「啟動」，等燈變綠後再試一次。</p></details>
