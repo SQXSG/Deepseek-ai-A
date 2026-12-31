@@ -35,6 +35,10 @@ GOALS = {
               "把源石錠全部投資存入，不買東西也不提款，存完就放棄探索並重新開始。"),
 }
 BATTLE_WORD = "可放置角色"  # 戰鬥畫面右下角的「剩余可放置角色」
+# 展示幹員時的英文職業名，以及「點擊繼續」類的提示
+CLASS_WORDS = {"VANGUARD", "GUARD", "DEFENDER", "SNIPER", "CASTER", "MEDIC", "SUPPORTER", "SPECIALIST"}
+TAP_WORDS = ["点击任意", "点击空白", "点击屏幕", "点击继续", "触摸继续", "轻触"]
+BLANKS = [[0.06, 0.55], [0.5, 0.95], [0.94, 0.6]]  # 通常沒有按鈕的位置
 FULL_WORD = "余额已达上限"
 
 STOP_WORDS = ["储值", "充值", "支付", "付款", "至纯源石"]
@@ -56,6 +60,7 @@ SYSTEM = """你是《明日方舟》集成戰略的操作代理，正在控制�
 你看不到圖片，只會收到畫面文字辨識結果。每次只選一個動作：
 - click：點擊文字，target 填 clickable 中的編號
 - key：按鍵，target 只能是 E、Q、F、V、ESC、SPACE
+- blank：點擊空白處，target 留空。用在獲得幹員、獎勵展示或劇情這類看完就繼續的畫面
 - wait：等待畫面變化，target 留空
 - handback：交還給玩家，target 填原因
 clickable 裡的「圖示」是沒有文字的按鈕，確認用的 ✓ 通常在說明文字下方。
@@ -71,7 +76,7 @@ ACTION_SCHEMA = {
     "type": "object",
     "properties": {
         "reason": {"type": "string"},
-        "action": {"type": "string", "enum": ["click", "key", "wait", "handback"]},
+        "action": {"type": "string", "enum": ["click", "key", "blank", "wait", "handback"]},
         "target": {"type": "string"},
     },
     "required": ["reason", "action", "target"],
@@ -214,6 +219,13 @@ def same_map(a, b):
     cut = len(a) * 5 // 6
     return cut > 0 and len(a) == len(b) and sum(
         abs(p - q) for p, q in zip(a[:cut], b[:cut])) / cut < 14
+
+
+def flat(thumb):
+    """幾乎單一顏色的畫面，通常是載入中的黑屏或白屏。"""
+    data = base64.b64decode(thumb)
+    mean = sum(data) / len(data)
+    return sum(abs(p - mean) for p in data) / len(data) < 4
 
 
 def speed_label(items, size):
@@ -446,6 +458,9 @@ class Agent:
         self.used = set()  # 這個畫面已試過而沒有效果的公式
         self.deposits, self.deposit_misses, self.stuck = 0, 0, 0
         self.plays = plays or Plays()
+        self.rescues, self.rescue_limit = 0, 8  # 自己想辦法的次數；用完才交還
+        self.places, self.place = [], -1  # 看過的畫面
+        self.trail, self.banned, self.steps, self.spins = [], {}, 0, 0
         self.new_run()
 
     def new_run(self):
@@ -484,13 +499,98 @@ class Agent:
         return json.dumps({k: do[k] for k in ("text", "pos", "key") if k in do}, sort_keys=True)
 
     def is_dead(self, do):
-        return self.key_of(do) in self.dead
+        key = self.key_of(do)
+        return key in self.dead or self.banned.get((self.place, key), 0) > self.steps
+
+    def locate(self, items):
+        """認出這是哪一個看過的畫面；沒有文字的畫面都算同一個。"""
+        sig = signature(items)
+        if len(sig) < 2:
+            self.place = -1
+            return
+        for i, old in enumerate(self.places):
+            if similar(sig, old) >= 0.75:
+                self.place = i
+                return
+        self.places.append(sig)
+        self.place = len(self.places) - 1
+
+    def check_spin(self, do):
+        """最近 12 步都在重複同樣幾個動作，就是在打轉：暫時禁用它們，逼自己換做法。"""
+        if not do or "invest" in do:
+            return
+        self.trail = (self.trail + [(self.place, self.key_of(do))])[-12:]
+        pairs = set(self.trail)
+        if len(self.trail) < 12 or len(pairs) > 4:
+            return
+        self.spins += 1
+        if self.spins > 4:
+            raise Handback("換過好幾種做法，還是一直回到同樣的畫面")
+        for pair in pairs:
+            self.banned[pair] = self.steps + 20
+        self.trail = []
+        self.feedback = "你一直在同樣幾個畫面打轉。剛才那些做法已停用，請改用完全不同的選擇"
+        self.say("發現自己在打轉，換一種做法")
+
+    def blank_step(self, why):
+        """點空白處，每次換一個位置，避開文字與圖示。"""
+        width, height = self.image.size
+        for pos in BLANKS:
+            if self.is_dead({"pos": pos}):
+                continue
+            self.think(why)
+            self.perform({"pos": pos}, None)
+            return None, "點擊空白處", why, "", {"pos": pos}
+        return None
+
+    def reveal_rule(self, items):
+        """展示幹員、獎勵或載入畫面：文字太少，看完點空白處就會繼續。"""
+        texts = [simple(i["text"]) for i in items]
+        showing = len(items) <= 10 and any(t.upper() in CLASS_WORDS for t in texts) and not (
+            has(items, "招募") or has(items, "确认") or has(items, "编队"))
+        tap = any(w in t for t in texts for w in TAP_WORDS)
+        sig = signature(items)
+        # 完全沒有文字，或只剩一段英文（美術字常只認得出英文名）
+        empty = not sig or (len(sig) == 1 and sig[0].isascii())
+        if not (showing or tap or empty):
+            return None
+        if not (showing or tap) and flat(self.thumb(self.image)):
+            self.think("畫面還在載入，等一下")
+            self.stop.wait(1.5 if self.delay else 0)
+            return None, "等待載入", "畫面沒有內容", "", None
+        return self.blank_step("這是展示畫面，點空白處繼續")
+
+    def rescue(self, items, reason):
+        """不知道該做什麼時自己想辦法：圖示 → 空白處 → 等待 → ESC。都不行才交還。"""
+        self.rescues += 1
+        if self.rescues > self.rescue_limit:
+            raise Handback(reason or "試過各種方法，還是不知道下一步")
+        self.say(f"不確定（{reason[:40]}），自己試試看")
+        icons = self.icon_choices(items)
+        if icons:
+            why = "不確定下一步，試試這個圖示"
+            self.think(why)
+            self.perform({"pos": icons[0]["pos"]}, None)
+            return None, f"點擊{icons[0]['text']}", why, "", {"pos": icons[0]["pos"]}
+        step = self.blank_step("不確定下一步，先點空白處看看")
+        if step:
+            return step
+        if self.rescues % 2:
+            self.think("先等等，看畫面會不會自己變化")
+            self.stop.wait(2 if self.delay else 0)
+            return None, "等待", "看畫面會不會變化", "", None
+        if self.is_dead({"key": "ESC"}):
+            raise Handback(reason or "試過各種方法，還是不知道下一步")
+        self.think("都沒有反應，試著返回上一頁")
+        self.perform({"key": "ESC"}, None)
+        return None, "按 ESC", "返回上一頁重新找路", "", {"key": "ESC"}
 
     def track(self, items, after, do, changed):
         """記住哪些地方點了沒用，並告訴 DeepSeek 換地方。"""
         self.feedback = ""
-        if similar(signature(items), signature(after)) < 0.7:
-            self.dead, self.counts = set(), {}  # 已經換到別的畫面
+        a, c = signature(items), signature(after)
+        if similar(a, c) < 0.7 and (len(a) > 1 or len(c) > 1 or changed):
+            self.dead, self.counts, self.rescues = set(), {}, 0  # 已經換到別的畫面
             return
         if not do or "invest" in do:
             return
@@ -639,6 +739,9 @@ class Agent:
                 self.tried = set()
                 continue
             self.check_run_end(items)
+            self.steps += 1
+            self.locate(items)
+            before = self.thumb(self.image)
             step, error = None, ""
             try:
                 step, did, reason, error, do = self.next_step(items)
@@ -647,6 +750,8 @@ class Agent:
             self.settle()
             after = self.look()
             changed = {i["text"] for i in after} != {i["text"] for i in items}
+            if len(signature(items)) < 2 and len(signature(after)) < 2:
+                changed = gap(before, self.thumb(self.image)) > 14  # 沒有文字時比對畫面本身
             good = changed and not error
             if step:
                 step["ok" if good else "bad"] += 1
@@ -667,23 +772,27 @@ class Agent:
                     self.tried = set()
                 self.last = did
             self.track(items, after, do, changed)
+            self.check_spin(do)
             self.note(items, did, reason, error or ("畫面有變化" if changed else "畫面沒有變化"))
             self.stuck = 0 if good else self.stuck + 1
             if do and "invest" in do and self.deposit_done:
                 self.stuck = 0  # 存不進去代表存完了，接著離開
-            if self.stuck >= 8:
-                raise Handback("連續 8 次沒有進展")
+            if self.stuck >= 14:
+                raise Handback("連續 14 次沒有進展")
             items = after
 
     def next_step(self, items):
         """依序使用：刷錢公式 → 嘗試不同選擇 → 學過的公式 → DeepSeek。"""
         if self.mode == "money":
             rule = self.money_rule(items)
-            if rule:
+            if rule and not self.is_dead(rule[1]):
                 did, do, target = rule
                 self.think(f"公式：{did}")
                 self.perform(do, target)
                 return None, did, "刷錢公式", "", do
+        reveal = self.reveal_rule(items)
+        if reveal:
+            return reveal
         rule = self.choice_rule(items)
         if rule:
             why, do, target = rule
@@ -881,6 +990,8 @@ class Agent:
             self.win.click(target["x"], target["y"])
 
     def ask_step(self, items):
+        if self.stuck >= 4:  # 問了幾次都沒進展，先自己換方法
+            return self.rescue(items, "同一個畫面試了幾次都沒進展")
         choices = self.clickable(items)
         if self.stuck or len(choices) < 6 or has(items, "确定") or has(items, "确认"):
             choices = choices + self.icon_choices(items)
@@ -911,7 +1022,9 @@ class Agent:
         action, target = str(reply["action"]), str(reply["target"]).strip()
         reason = str(reply.get("reason", ""))
         if action == "handback":
-            raise Handback(target or reason or "DeepSeek 不確定下一步")
+            return self.rescue(items, target or reason or "DeepSeek 不確定下一步")
+        if action == "blank":
+            return self.blank_step(reason or "點空白處繼續") or self.rescue(items, "空白處點了沒反應")
         if action == "wait":
             self.stop.wait(1.5)
             return None, "等待", reason, "", None

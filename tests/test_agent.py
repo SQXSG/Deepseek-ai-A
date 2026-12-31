@@ -48,7 +48,7 @@ class Win:
         self.act(("drag", tuple(a), tuple(c)))
 
 
-def agent(win, replies, mode="auto", formulas=None, stop=None, **kw):
+def agent(win, replies, mode="auto", formulas=None, stop=None, rescue=0, **kw):
     replies = iter(replies)
     asked = []
 
@@ -63,6 +63,7 @@ def agent(win, replies, mode="auto", formulas=None, stop=None, **kw):
                 stop or threading.Event(), None, lambda t: None, delay=0,
                 thumb=lambda i: "AAAA", **{"icons": lambda im, items: [], "moving": lambda a, b: True, **kw})
     a.asked = asked
+    a.rescue_limit = rescue
     return a
 
 
@@ -79,7 +80,7 @@ a = agent(w, [("click", "0"), ("handback", "x")])
 assert a.run() == "x" and w.did == ["开始探索"]
 assert '"clickable": {"0": "开始探索"}' in a.asked[0]
 w = Win({"a": S["a"]}, lambda n, d: n, "a")
-assert agent(w, [("click", "1")] * 8).run() == "連續 8 次沒有進展" and not w.did
+assert "沒進展" in agent(w, [("click", "1")] * 8).run() and not w.did
 w = Win({"a": S["a"], "b": [it("充值")]}, lambda n, d: "b", "a")
 assert "充值" in agent(w, [("click", "0")]).run()
 stop = threading.Event()
@@ -237,6 +238,36 @@ a = agent(w, [("click", "0"), ("click", "1")], icons=lambda im, items: [{"x": 50
 a.run()
 assert w.did == ["取長補短", ("pos", .5, .5)], w.did
 assert "請改點其他地方" in a.asked[1] and '"0": "別的字"' in a.asked[1]
+
+# 展示幹員：認不出字也會點空白處，點了沒反應就換位置
+END = [it("充值")]
+for shown in ([], [it("SUPPORTER"), it("RAIDIAN"), it("電弧")]):
+    w = Win({"r": shown, "n": END}, lambda n, d: "n" if d == ("pos", .5, .95) else n, "r")
+    a = agent(w, [], thumb=lambda im: b.base64.b64encode(bytes(range(256)) * 9).decode())
+    assert "充值" in a.run() and w.did == [("pos", .06, .55), ("pos", .5, .95)], w.did
+
+# 模型說不知道時，先自己試圖示、空白處、ESC，不會直接交還
+w = Win({"q": [it("奇怪畫面"), it("別的東西", 9, 9)], "n": END}, lambda n, d: "n" if d == 0x1B else n, "q")
+a = agent(w, [("handback", "看不懂")] * 9, rescue=8, icons=lambda im, items: [{"x": 300, "y": 400, "text": "圖示"}])
+assert "充值" in a.run(), w.did
+assert w.did == [("pos", .3, .4)] + [("pos", *p) for p in b.BLANKS] + [0x1B], w.did
+
+# 兩個畫面來回打轉：停用重複的做法，改走別條路
+A = [it("甲畫面"), it("前往乙", 1, 1), it("前往丙", 2, 2)]
+B = [it("乙畫面"), it("回到甲", 3, 3), it("說明文字", 4, 4)]
+w = Win({"a": A, "b": B, "n": END}, lambda n, d: {"前往乙": "b", "回到甲": "a", "前往丙": "n"}.get(d, n), "a")
+
+
+def stubborn(model, system, user, schema, live=None):
+    seen = b.json.loads(user)["clickable"]
+    pick = next((k for k, v in seen.items() if v in ("前往乙", "回到甲")), None) or \
+        next(k for k, v in seen.items() if v == "前往丙")
+    return {"reason": "r", "action": "click", "target": pick}
+
+
+a = agent(w, [], rescue=8)
+a.ask = stubborn
+assert "充值" in a.run() and a.spins == 1 and len(w.did) <= 14, w.did
 
 # 地圖學過、幹員不同：暫停思考後部署，成功的位置存成公式
 f = b.Formulas()
