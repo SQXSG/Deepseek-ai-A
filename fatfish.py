@@ -1,5 +1,6 @@
 """大肥魚：把明日方舟視窗交給本機 DeepSeek（Ollama）操作。只支援 Windows。"""
 import json
+import os
 import re
 import sys
 import threading
@@ -8,6 +9,8 @@ import urllib.error
 import urllib.request
 from datetime import datetime
 from pathlib import Path
+
+import checks
 
 HERE = Path(__file__).resolve().parent
 CONFIG_FILE = HERE / "config.json"
@@ -19,6 +22,7 @@ DEFAULTS = {
     "hotkey": "P",
     "window_titles": ["明日方舟", "Arknights"],  # 必須和視窗標題完全相同
     "model": "deepseek-r1:14b",
+    "game_path": "",  # 遊戲或啟動器捷徑
     "goal": "進行集成戰略（肉鴿），選擇穩定的路線與招募。看不懂畫面或進入戰鬥時交還給我。",
 }
 # DeepSeek 只能按這六個鍵
@@ -230,17 +234,55 @@ class GameWindow:
         u.WindowFromPoint.argtypes, u.WindowFromPoint.restype = [w.POINT], w.HWND
         u.GetAncestor.argtypes, u.GetAncestor.restype = [w.HWND, w.UINT], w.HWND
         u.GetAsyncKeyState.argtypes, u.GetAsyncKeyState.restype = [ctypes.c_int], ctypes.c_short
+        self.enum_type = ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+        u.EnumWindows.argtypes = [self.enum_type, w.LPARAM]
+        u.IsWindowVisible.argtypes = [w.HWND]
+        u.GetWindowThreadProcessId.argtypes = [w.HWND, ctypes.POINTER(w.DWORD)]
+        k, a = self.k, self.a = ctypes.WinDLL("kernel32"), ctypes.WinDLL("advapi32")
+        k.OpenProcess.argtypes, k.OpenProcess.restype = [w.DWORD, w.BOOL, w.DWORD], w.HANDLE
+        k.CloseHandle.argtypes = [w.HANDLE]
+        a.OpenProcessToken.argtypes = [w.HANDLE, w.DWORD, ctypes.POINTER(w.HANDLE)]
         size = ctypes.c_size_t
         u.keybd_event.argtypes = [w.BYTE, w.BYTE, w.DWORD, size]
         u.mouse_event.argtypes = [w.DWORD, w.DWORD, w.DWORD, w.DWORD, size]
 
-    def is_front(self):
-        hwnd = self.u.GetForegroundWindow()
-        if not hwnd:
-            return False
+    def title_ok(self, hwnd):
         buf = self.c.create_unicode_buffer(256)
         self.u.GetWindowTextW(hwnd, buf, 256)
-        return buf.value.strip() in self.titles and self.hwnd in (None, hwnd)
+        return buf.value.strip() in self.titles
+
+    def is_front(self):
+        hwnd = self.u.GetForegroundWindow()
+        return bool(hwnd) and self.title_ok(hwnd) and self.hwnd in (None, hwnd)
+
+    def find(self):
+        """找到已開啟的遊戲視窗，沒有則回傳 None。"""
+        found = []
+
+        def each(hwnd, _):
+            if self.u.IsWindowVisible(hwnd) and self.title_ok(hwnd):
+                found.append(hwnd)
+                return False
+            return True
+        self.u.EnumWindows(self.enum_type(each), 0)
+        return found[0] if found else None
+
+    def can_control(self, hwnd):
+        """遊戲以系統管理員執行、但大肥魚沒有時，Windows 會擋下輸入。"""
+        if self.c.windll.shell32.IsUserAnAdmin():
+            return True
+        k, a, w = self.k, self.a, self.w
+        pid = w.DWORD()
+        self.u.GetWindowThreadProcessId(hwnd, self.c.byref(pid))
+        process = k.OpenProcess(0x1000, False, pid.value)
+        if not process:
+            return False
+        token = w.HANDLE()
+        ok = a.OpenProcessToken(process, 0x0008, self.c.byref(token))
+        if ok:
+            k.CloseHandle(token)
+        k.CloseHandle(process)
+        return bool(ok)
 
     def attach(self):
         self.hwnd = None
@@ -332,6 +374,9 @@ class App:
         root = self.root = tk.Tk()
         root.title("大肥魚控制台")
         root.resizable(False, False)
+        if (HERE / "fatfish.ico").exists():
+            root.iconbitmap(str(HERE / "fatfish.ico"))
+        self.make_launchpad()
         box = tk.Frame(root, padx=16, pady=14)
         box.pack()
         self.status = tk.Label(box, font=("Microsoft JhengHei UI", 13, "bold"),
@@ -356,15 +401,135 @@ class App:
         self.idle_text()
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(30, self.tick)
+        threading.Thread(target=self.watch, daemon=True).start()
+
+    # 啟動台 ---------------------------------------------------------------
+    def make_launchpad(self):
+        tk, font = self.tk, "Microsoft JhengHei UI"
+        pad = tk.Frame(self.root, bg="white", padx=16, pady=12)
+        pad.pack(fill="x")
+        self.hint = tk.Label(pad, text="正在檢查…", bg="white", fg="#17306e", anchor="w",
+                             justify="left", wraplength=440, font=(font, 11, "bold"))
+        self.hint.grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 8))
+        self.rows, self.checks = {}, {}
+        rows = [("game", "明日方舟", "啟動", self.start_game),
+                ("ollama", "Ollama", "啟動", lambda: self.write(checks.start_ollama())),
+                ("model", "DeepSeek 模型", "下載", self.get_model),
+                ("rights", "操作權限", "修正", self.restart_as_admin)]
+        for i, (key, name, action, command) in enumerate(rows, 1):
+            light = tk.Label(pad, text="●", bg="white", fg="#9aa3b5", font=(font, 16))
+            light.grid(row=i, column=0)
+            tk.Label(pad, text=name, bg="white", width=15, anchor="w", font=(font, 11)).grid(row=i, column=1)
+            text = tk.Label(pad, text="檢查中", bg="white", width=18, anchor="w", font=(font, 10))
+            text.grid(row=i, column=2)
+            button = tk.Button(pad, text=action, command=command, width=8)
+            button.grid(row=i, column=3, pady=2)
+            self.rows[key] = (light, text, button)
+        tk.Button(pad, text="一鍵啟動", command=self.start_all, bg="#3159e0", fg="white",
+                  font=(font, 12, "bold")).grid(row=5, column=0, columnspan=3, sticky="we", pady=(10, 0))
+        tk.Button(pad, text="遊戲位置", command=self.choose_game, width=8).grid(
+            row=5, column=3, pady=(10, 0))
+
+    def watch(self):
+        """每 2 秒檢查一次，在背景執行。"""
+        while True:
+            try:
+                hwnd = self.win.find()
+                models = checks.ollama_models()
+                state = {"game": bool(hwnd), "ollama": models is not None,
+                         "model": checks.has_model(models, self.cfg["model"]),
+                         "rights": self.win.can_control(hwnd) if hwnd else None}
+                self.messages.append(("checks", state))
+            except Exception as e:  # 檢查失敗不能影響操作
+                self.messages.append(("log", f"狀態檢查失敗：{e}"))
+                time.sleep(10)
+            time.sleep(2)
+
+    def show_checks(self, state):
+        self.checks = state
+        words = {"game": ("已啟動", "未啟動"), "ollama": ("已啟動", "未啟動"),
+                 "model": ("已安裝", "未安裝"), "rights": ("正常", "需要系統管理員")}
+        for key, (light, text, button) in self.rows.items():
+            ok = state[key]
+            if key == "model" and not state["ollama"]:
+                ok = None
+            light.config(fg={True: "#1a9b50", False: "#d93025", None: "#9aa3b5"}[ok])
+            text.config(text={True: words[key][0], False: words[key][1],
+                              None: "等待上方項目啟動"}[ok])
+            button.config(state="normal" if ok is False else "disabled")
+        if not state["game"]:
+            hint = "請先啟動明日方舟"
+        elif not state["ollama"]:
+            hint = "請啟動 Ollama"
+        elif not state["model"]:
+            hint = "請下載 DeepSeek 模型"
+        elif state["rights"] is False:
+            hint = "遊戲以系統管理員執行，請按「修正」重開大肥魚"
+        else:
+            hint = f"全部就緒，切到明日方舟按 {self.cfg['hotkey']}"
+        self.hint.config(text=hint)
+
+    def choose_game(self):
+        from tkinter import filedialog
+        path = filedialog.askopenfilename(
+            title="選擇明日方舟、鷹角啟動器或模擬器", parent=self.root,
+            filetypes=[("程式或捷徑", "*.exe *.lnk *.url")])
+        if path:
+            self.cfg["game_path"] = path
+            save(CONFIG_FILE, self.cfg)
+            self.write(f"遊戲位置：{path}")
+        return bool(path)
+
+    def start_game(self):
+        path = self.cfg["game_path"]
+        if not path or not Path(path).exists():
+            path = checks.find_game()
+        if not path:
+            self.write("找不到明日方舟，請選擇它的捷徑或程式")
+            if not self.choose_game():
+                return
+            path = self.cfg["game_path"]
+        try:
+            os.startfile(path)
+            self.write(f"正在開啟 {Path(path).stem}。如果出現啟動器，請在裡面按開始遊戲")
+        except OSError as e:
+            self.write(f"無法啟動遊戲：{e}")
+
+    def get_model(self):
+        from tkinter import messagebox
+        model = self.cfg["model"]
+        if messagebox.askokcancel("下載模型", f"要下載 {model} 嗎？檔案可能有數 GB。", parent=self.root):
+            self.write(checks.pull_model(model))
+
+    def start_all(self):
+        if not self.checks:
+            return
+        if not self.checks["ollama"]:
+            self.write(checks.start_ollama())
+        elif not self.checks["model"]:
+            self.get_model()
+        if not self.checks["game"]:
+            self.start_game()
+
+    def restart_as_admin(self):
+        import ctypes
+        release_lock()
+        result = ctypes.windll.shell32.ShellExecuteW(
+            None, "runas", sys.executable, f'"{HERE / "fatfish.py"}"', str(HERE), 1)
+        if result > 32:
+            self.close()
+        else:
+            take_lock()
+            self.write("沒有取得系統管理員權限")
 
     def make_overlay(self):
         """置頂提示。滑鼠可穿透，也不會搶走遊戲焦點。"""
         tk = self.tk
-        o = self.overlay = tk.Toplevel(self.root, bg="#ff7a2f")
+        o = self.overlay = tk.Toplevel(self.root, bg="#3159e0")
         o.overrideredirect(True)
         o.attributes("-topmost", True)
         o.attributes("-alpha", 0.0)
-        self.banner = tk.Label(o, bg="#ff7a2f", fg="#10282b", padx=18, pady=6,
+        self.banner = tk.Label(o, bg="#3159e0", fg="white", padx=18, pady=6,
                                font=("Microsoft JhengHei UI", 14, "bold"))
         self.banner.pack()
 
@@ -412,7 +577,9 @@ class App:
         self.was_down = down
         while self.messages:
             kind, value = self.messages.pop(0)
-            if kind == "log":
+            if kind == "checks":
+                self.show_checks(value)
+            elif kind == "log":
                 self.write(value)
             elif kind == "learning":
                 self.state = "learning"
@@ -458,6 +625,28 @@ class App:
         self.root.destroy()
 
 
+LOCK = []
+
+
+def take_lock():
+    """避免同時開兩個大肥魚。已有一個在執行時回傳 False。"""
+    import ctypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateMutexW.restype = ctypes.c_void_p
+    handle = k.CreateMutexW(None, False, "FatfishController")
+    if handle and ctypes.get_last_error() == 183:
+        k.CloseHandle(ctypes.c_void_p(handle))
+        return False
+    LOCK[:] = [handle]
+    return True
+
+
+def release_lock():
+    import ctypes
+    if LOCK:
+        ctypes.WinDLL("kernel32").CloseHandle(ctypes.c_void_p(LOCK.pop()))
+
+
 def main():
     if sys.platform != "win32":
         sys.exit("這個程式只支援 Windows")
@@ -466,7 +655,17 @@ def main():
         ctypes.WinDLL("shcore").SetProcessDpiAwareness(2)  # 讓座標和截圖一致
     except OSError:
         pass
-    App().root.mainloop()
+    if sys.stderr is None:  # 從捷徑啟動時沒有主控台，改寫到紀錄檔
+        sys.stdout = sys.stderr = (HERE / "fatfish.log").open("w", encoding="utf-8", buffering=1)
+    box = ctypes.windll.user32.MessageBoxW
+    if not take_lock():
+        box(None, "大肥魚已經在執行了", "大肥魚", 0x40)
+        return
+    try:
+        App().root.mainloop()
+    except Exception as e:
+        box(None, f"無法啟動：{type(e).__name__}: {e}", "大肥魚", 0x10)
+        raise
 
 
 if __name__ == "__main__":

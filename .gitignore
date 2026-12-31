@@ -3,3 +3,4 @@ lessons.json
 runs.jsonl
 .venv/
 __pycache__/
+fatfish.log

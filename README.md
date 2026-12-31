@@ -7,10 +7,14 @@
 
 ## 快速開始
 
-1. 安裝 64 位元 Python 3.10 到 3.13，以及 [Ollama](https://ollama.com/download)。
-2. 執行 `ollama pull deepseek-r1:14b`。
-3. 解壓縮後雙擊 `start.bat`。
+1. 安裝 64 位元 Python 3.10 以上版本，勾選「Add python.exe to PATH」。
+2. 解壓縮 ZIP，雙擊 `install.bat`，按「確認安裝」。
+3. 打開桌面的「大肥魚」，按「一鍵啟動」，等燈變綠。
 4. 切到明日方舟，按 `P`。
+
+程式安裝在 `%LOCALAPPDATA%\Fatfish`。要移除時，刪除這個資料夾和桌面捷徑。
+
+想更換網站的小人，替換 `docs/mascot.svg` 即可。
 
 ## 限制
 
