@@ -61,12 +61,12 @@ def agent(win, replies, mode="auto", formulas=None, stop=None, **kw):
     cfg = {"model": "m", "theme": "歲的界園志異", "mode": mode, "goal": ""}
     a = b.Agent(win, lambda i: i.items, ask, cfg, [], formulas or b.Formulas(),
                 stop or threading.Event(), None, lambda t: None, delay=0,
-                thumb=lambda i: "AAAA", **kw)
+                thumb=lambda i: "AAAA", **{"icons": lambda im, items: [], "moving": lambda a, b: True, **kw})
     a.asked = asked
     return a
 
 
-assert len(b._T) == len(b._S)
+assert b.simple("分隊電弧輔助緊急") == "分队电弧辅助紧急"
 assert b.simple("歲的界園 放棄探索 確認投資") == "岁的界园放弃探索确认投资", b.simple("歲的界園 放棄探索 確認投資")
 for name, (word, _) in b.THEMES.items():
     assert word in b.simple(name), name
@@ -79,7 +79,7 @@ a = agent(w, [("click", "0"), ("handback", "x")])
 assert a.run() == "x" and w.did == ["开始探索"]
 assert '"clickable": {"0": "开始探索"}' in a.asked[0]
 w = Win({"a": S["a"]}, lambda n, d: n, "a")
-assert agent(w, [("click", "1")] * 6).run() == "連續 6 次沒有進展" and not w.did
+assert agent(w, [("click", "1")] * 8).run() == "連續 8 次沒有進展" and not w.did
 w = Win({"a": S["a"], "b": [it("充值")]}, lambda n, d: "b", "a")
 assert "充值" in agent(w, [("click", "0")]).run()
 stop = threading.Event()
@@ -183,7 +183,7 @@ a.run()
 assert w.did == ["确认投资"] * 5 + [0x1B, "放弃探索", "开始探索"], w.did
 assert a.runs == 1 and a.deposit_misses == 0
 w = Win({"m": [it("洪陆楼"), it("放弃探索", 4, 4)]}, lambda n, d: n, "m")
-a = agent(w, [("click", "1")] * 6, mode="money")
+a = agent(w, [("click", "1")] * 8, mode="money")
 a.run()
 assert not w.did, "gave up before depositing"
 w = Win({"m": [it("當前儲備餘額已達上限")]}, None, "m")
@@ -223,6 +223,65 @@ w = Win({"m": m, "p": m + [it("进入", 4, 4)], "end": [it("充值")]}, lambda n
 agent(w, [("click", "3")], mode="hard").run()
 assert w.did == ["作战", "进入"], w.did
 
+# 卡片確認：✓ 是圖示，要點下方而不是文字
+card = [it("取長補短", 227, 402), it("近衛、輔助、醫療招募券", 217, 468), it("你確定要這麼做？", 222, 587)]
+card[2]["w"] = 158
+tick = {"x": 227, "y": 636, "w": 44, "h": 44, "text": "圖示"}
+w = Win({"c": card, "n": [it("充值")]}, lambda n, d: "n" if d == ("pos", .23, .64) else n, "c")
+a = agent(w, [], icons=lambda im, items: [dict(tick)])
+assert "充值" in a.run() and ("pos", .23, .64) in w.did and w.did.count("近衛、輔助、醫療招募券") <= 1, w.did
+
+# 點了沒反應的文字會移除，並告訴模型換地方；圖示也列入選項
+w = Win({"c": [it("取長補短", 1, 1), it("別的字", 2, 2)], "n": [it("充值")]}, lambda n, d: "n" if d == ("pos", .5, .5) else n, "c")
+a = agent(w, [("click", "0"), ("click", "1")], icons=lambda im, items: [{"x": 500, "y": 500, "text": "圖示：下方"}])
+a.run()
+assert w.did == ["取長補短", ("pos", .5, .5)], w.did
+assert "請改點其他地方" in a.asked[1] and '"0": "別的字"' in a.asked[1]
+
+# 地圖學過、幹員不同：暫停思考後部署，成功的位置存成公式
+f = b.Formulas()
+f.add_battle("歲的界園志異", b.base64.b64encode(bytes(1920) + bytes([200] * 384)).decode(),
+             [{"t": 1, "from": [.5, .9], "to": [.4, .4], "dur": .2}, {"t": 2, "from": [.4, .4], "to": [.6, .4], "dur": .1}])
+
+
+class Field(Win):
+    paused, left = False, 8
+
+    def capture(self):
+        if self.left < 8:
+            self.waits = getattr(self, "waits", 0) + 1
+        if getattr(self, "waits", 0) > 4:
+            return Img([it("地图")])
+        return Img([it(f"剩余可放置角色{self.left}", 900, 850), it("12", 500, 860), it("30", 700, 860), it("15", 950, 700)])
+
+    def press(self, vk):
+        self.did.append(vk)
+        self.paused = not self.paused
+
+    def drag(self, a, c, d):
+        assert not self.paused, "deployed while paused"
+        self.did.append(("drag", a, c))
+        if a[1] > .8:
+            self.left -= 1
+
+
+w = Field(None, None, 0)
+a = agent(w, [], formulas=f)
+a.moving, a.thumb = lambda x, y: not w.paused, lambda im: b.base64.b64encode(bytes(2304)).decode()
+asks = []
+
+
+def plan(model, system, user, schema, live=None):
+    assert w.paused, "thought without pausing"
+    asks.append(user)
+    return {"reason": "r", "action": "deploy", "slot": 0, "tile": 0}
+
+
+a.ask = plan
+a.fight(a.look())
+assert w.did == [0x20, 0x20, ("drag", [.5, .92], [.4, .4]), ("drag", [.4, .4], [.6, .4])], w.did
+assert '"slots": {"0": 12}' in asks[0] and f.count("歲的界園志異")[1] == 2
+
 # 一輪結束會記錄成績，三輪後整理方法
 a = agent(Win(S, None, "a"), [], mode="money")
 a.ask = lambda *x: {"method": "選特勤分隊"}
@@ -235,4 +294,16 @@ assert d["runs"] == 3 and d["method"] == "選特勤分隊" and d["stats"]["分�
 a = agent(Win(S, None, "a"), [])
 a.log, a.ask = [1, 2, 3], lambda *x: {"lessons": ["a", " "]}
 assert a.learn() == ["a"]
+# 停止時立刻中斷還在等待的模型
+import socket
+srv = socket.create_server(("127.0.0.1", 0))
+b.OLLAMA = srv.getsockname()
+cancel = threading.Event()
+threading.Timer(0.4, cancel.set).start()
+t0 = time.time()
+try:
+    b.ask_ollama("m", "s", "u", {}, cancel=cancel)
+    raise AssertionError("not cancelled")
+except b.Handback as e:
+    assert str(e) == "玩家停止" and time.time() - t0 < 3
 print("ok")

@@ -4,10 +4,12 @@ import json
 import re
 import threading
 import time
-import urllib.error
-import urllib.request
+from http.client import HTTPConnection, HTTPException
 
-OLLAMA = "http://127.0.0.1:11434/api/chat"
+from vision import find_icons, moved
+from zh import simple
+
+OLLAMA = ("127.0.0.1", 11434)
 KEYS = {"E": 0x45, "Q": 0x51, "F": 0x46, "V": 0x56, "ESC": 0x1B, "SPACE": 0x20}
 
 # 主題：畫面關鍵字（簡體）與難度名稱
@@ -45,13 +47,9 @@ TIPS = {
         "優先選有輔助招募券的組合或獎勵，再用輔助券招募電弧。自己的電弧練度不足時，可從助戰選滿練的電弧。"
         "「特勤分队」會自帶電弧，選了它就不必再用助戰抓電弧，可把助戰留給主力輸出。"),
 }
-STARS = {"歲的界園志異": {"name": "电弧", "voucher": "辅助招募券", "class": "辅助", "squad": "特勤分队"}}
+STARS = {"歲的界園志異": {"name": "电弧", "class": "辅助", "squad": "特勤分队"}}
 NODES = ["紧急作战", "作战", "不期而遇", "诡意行商", "安全的角落", "幕间余兴", "古堡馈赠", "得偿所愿",
          "兴致盎然", "误入奇境", "指点迷津", "失与得", "先行一步", "拾遗", "传说"]
-
-_T = "儲採購尋訪組帳號刪除餘額達資閱詭棄動確認開進傀影紅鑽藍樹銀薩茲無終語歲園異淪調濤戰請靈級純當備統費選擇難關處"
-_S = "储采购寻访组账号删除余额达资阅诡弃动确认开进傀影红钻蓝树银萨兹无终语岁园异沦调涛战请灵级纯当备统费选择难关处"
-_TO_SIMPLE = str.maketrans(_T, _S)
 
 SYSTEM = """你是《明日方舟》集成戰略的操作代理，正在控制遊戲視窗。
 你看不到圖片，只會收到畫面文字辨識結果。每次只選一個動作：
@@ -59,6 +57,8 @@ SYSTEM = """你是《明日方舟》集成戰略的操作代理，正在控制�
 - key：按鍵，target 只能是 E、Q、F、V、ESC、SPACE
 - wait：等待畫面變化，target 留空
 - handback：交還給玩家，target 填原因
+clickable 裡的「圖示」是沒有文字的按鈕，確認用的 ✓ 通常在說明文字下方。
+點過沒反應的地方會從 clickable 移除；feedback 有內容時，一定要改點其他地方。
 規則：只進行 theme 指定的主題，依照 goal 行動。只根據提供的文字判斷，不可編造。
 上一步沒有效果時換一個做法。
 facts 是已查證的資料，優先遵守。try_new 為 true 時，在合理範圍內選 tried 裡較少試過的幹員、技能或路線；
@@ -82,6 +82,19 @@ LESSON_SCHEMA = {
 }
 
 
+DEPLOY_SYSTEM = """你在《明日方舟》作戰中，遊戲已暫停，讓你思考下一步。
+你看不到圖片。slots 是目前費用足夠的幹員（只有費用），tiles 是玩家曾部署過的位置（x 越小越左、y 越小越上）。
+- deploy：把 slot 部署到 tile
+- wait：先不部署，等費用或局勢變化
+通常先部署低費幹員回費或擋路，再部署高費輸出。failed 是剛才試過不能放的組合，不要再選。
+reason 用繁體中文，40 字以內。"""
+DEPLOY_SCHEMA = {
+    "type": "object",
+    "properties": {"reason": {"type": "string"},
+                   "action": {"type": "string", "enum": ["deploy", "wait"]},
+                   "slot": {"type": "integer"}, "tile": {"type": "integer"}},
+    "required": ["reason", "action", "slot", "tile"],
+}
 METHOD_SCHEMA = {
     "type": "object",
     "properties": {"method": {"type": "string"}},
@@ -93,47 +106,65 @@ class Handback(Exception):
     """停止操作，把控制權還給玩家。"""
 
 
-def simple(text):
-    """統一成簡體，讓繁簡版本共用同一套文字。"""
-    return text.translate(_TO_SIMPLE).replace(" ", "")
-
-
 def partial_reason(text):
     """從還沒寫完的 JSON 取出 reason，用來即時顯示想法。"""
     match = re.search(r'"reason"\s*:\s*"((?:[^"\\]|\\.)*)', text)
     return match.group(1).replace("\\n", " ").replace('\\"', '"') if match else ""
 
 
-def ask_ollama(model, system, user, schema, on_text=None):
+def ask_ollama(model, system, user, schema, on_text=None, cancel=None):
+    """詢問本機模型。cancel 被設定時立刻中斷，不等模型說完。"""
     body = {"model": model, "stream": True, "think": False, "format": schema,
             "options": {"temperature": 0.1, "num_ctx": 8192},
             "messages": [{"role": "system", "content": system},
                          {"role": "user", "content": user}]}
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    cancel = cancel or threading.Event()
     text = ""
     for _ in range(2):
-        req = urllib.request.Request(OLLAMA, json.dumps(body).encode("utf-8"),
-                                     {"Content-Type": "application/json"})
+        link, done = HTTPConnection(*OLLAMA, timeout=300), threading.Event()
+
+        def watch(link=link, done=done):
+            while not done.wait(0.1):
+                if cancel.is_set() and link.sock:
+                    try:
+                        link.sock.shutdown(2)
+                    except OSError:
+                        pass
+                    return
         try:
-            with opener.open(req, timeout=300) as r:
-                for line in r:
-                    if not line.strip():
-                        continue
-                    part = json.loads(line)
-                    if "error" in part:
-                        raise Handback(f"Ollama 錯誤：{part['error']}")
-                    text += part.get("message", {}).get("content", "")
-                    if on_text:
-                        on_text(partial_reason(text))
+            link.connect()
+            threading.Thread(target=watch, daemon=True).start()
+            link.request("POST", "/api/chat", json.dumps(body).encode("utf-8"),
+                         {"Content-Type": "application/json", "Connection": "close"})
+            reply = link.getresponse()
+            if reply.status == 404:
+                raise Handback(f"找不到模型 {model}，請先下載")
+            if reply.status != 200:
+                if "think" not in body:
+                    raise Handback(f"Ollama 錯誤 {reply.status}")
+                del body["think"]  # 有些模型不支援這個選項
+                continue
+            for line in reply:
+                if not line.strip():
+                    continue
+                part = json.loads(line)
+                if "error" in part:
+                    raise Handback(f"Ollama 錯誤：{part['error']}")
+                text += part.get("message", {}).get("content", "")
+                if on_text:
+                    on_text(partial_reason(text))
             break
-        except urllib.error.HTTPError as e:
-            if e.code == 404:
-                raise Handback(f"找不到模型 {model}，請先下載") from e
-            if "think" not in body:
-                raise Handback(f"Ollama 錯誤 {e.code}") from e
-            del body["think"]  # 有些模型不支援這個選項
-        except OSError as e:
+        except (OSError, HTTPException, ValueError) as e:
+            if cancel.is_set():
+                raise Handback("玩家停止") from e
+            if isinstance(e, ValueError):
+                raise
             raise Handback("連不上 Ollama，請確認它已開啟") from e
+        finally:
+            done.set()
+            link.close()
+    if cancel.is_set():
+        raise Handback("玩家停止")
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
     match = re.search(r"\{.*\}", text, re.S)
     if not match:
@@ -158,15 +189,38 @@ def thumbnail(image):
     return base64.b64encode(image.convert("L").resize((64, 36)).tobytes()).decode()
 
 
+def gap(a, b):
+    """兩張縮圖的平均差異（0 到 255）。"""
+    a, b = base64.b64decode(a), base64.b64decode(b)
+    return sum(abs(p - q) for p, q in zip(a, b)) / len(a) if a and len(a) == len(b) else 255.0
+
+
+def same_map(a, b):
+    """只比對戰場，不管下方的幹員列。"""
+    a, b = base64.b64decode(a), base64.b64decode(b)
+    cut = len(a) * 5 // 6
+    return cut > 0 and len(a) == len(b) and sum(
+        abs(p - q) for p, q in zip(a[:cut], b[:cut])) / cut < 14
+
+
+def speed_label(items, size):
+    """右上角的速度顯示：1X 或 2X。"""
+    for it in items:
+        text = it["text"].upper().replace(" ", "").replace("×", "X")
+        if text in ("1X", "2X") and it["x"] > size[0] * 0.65 and it["y"] < size[1] * 0.25:
+            return text
+    return ""
+
+
 def same_battle(a, b):
     a, b = base64.b64decode(a), base64.b64decode(b)
     if len(a) != len(b) or not a:
         return False
     cut = len(a) * 5 // 6  # 下方是幹員列，分開比對
 
-    def gap(x, y):
+    def part(x, y):
         return sum(abs(p - q) for p, q in zip(x, y)) / len(x)
-    return gap(a[:cut], b[:cut]) < 14 and gap(a[cut:], b[cut:]) < 14
+    return part(a[:cut], b[:cut]) < 14 and part(a[cut:], b[cut:]) < 14
 
 
 def has(items, word):
@@ -198,6 +252,11 @@ class Formulas:
 
     def __init__(self, data=None):
         self.data = data if isinstance(data, dict) else {}
+        for theme in self.data.values():  # 舊版的對照表不完整，重新轉換
+            for step in theme["steps"]:
+                step["sig"] = sorted({simple(t) for t in step["sig"]})
+                if "text" in step["do"]:
+                    step["do"]["text"] = simple(step["do"]["text"])
 
     def of(self, theme):
         return self.data.setdefault(theme, {"steps": [], "battles": []})
@@ -239,10 +298,27 @@ class Formulas:
                 return b
         return None
 
-    def add_battle(self, theme, thumb, events):
+    def tiles(self, theme, thumb):
+        """同一張地圖上，玩家曾成功部署的位置與方向。"""
+        out = []
+        for b in self.of(theme)["battles"]:
+            if not same_map(b["map"], thumb):
+                continue
+            drags = [e for e in b["events"] if "from" in e]
+            for e, turn in zip(drags, drags[1:] + [None]):
+                if e["from"][1] < 0.78 or e["to"][1] > 0.78:
+                    continue
+                aim = None
+                if turn and abs(turn["from"][0] - e["to"][0]) + abs(turn["from"][1] - e["to"][1]) < 0.1:
+                    aim = turn["to"]
+                if aim and all(abs(t["to"][0] - e["to"][0]) + abs(t["to"][1] - e["to"][1]) > 0.03 for t in out):
+                    out.append({"to": e["to"], "aim": aim})
+        return out[:16]
+
+    def add_battle(self, theme, thumb, events, speed=""):
         battles = self.of(theme)["battles"]
         battles[:] = [b for b in battles if not same_battle(b["map"], thumb)][-59:]
-        battles.append({"map": thumb, "events": events})
+        battles.append({"map": thumb, "events": events, "speed": speed})
 
     def count(self, theme):
         d = self.of(theme)
@@ -345,11 +421,13 @@ class Agent:
     """一次交接：從按下快捷鍵到交還控制權。"""
 
     def __init__(self, win, read, ask, cfg, lessons, formulas, stop, plays=None,
-                 say=print, think=lambda t: None, delay=0.7, thumb=thumbnail, tap=Tap):
+                 say=print, think=lambda t: None, delay=0.35, thumb=thumbnail, tap=Tap,
+                 icons=find_icons, moving=moved):
         self.win, self.read, self.ask, self.cfg = win, read, ask, cfg
         self.lessons, self.formulas, self.stop = lessons, formulas, stop
         self.say, self.think, self.delay = say, think, delay
-        self.thumb, self.new_tap = thumb, tap
+        self.thumb, self.new_tap, self.find_icons, self.moving = thumb, tap, icons, moving
+        self.dead, self.counts, self.feedback = set(), {}, ""  # 這個畫面點了沒用的地方
         self.theme, self.mode = cfg["theme"], cfg["mode"]
         self.log, self.last, self.runs = [], "", 0
         self.used = set()  # 這個畫面已試過而沒有效果的公式
@@ -376,6 +454,40 @@ class Agent:
         screen_check(items)
         return items
 
+    def settle(self, limit=6.0):
+        """等過場動畫跑完：連續兩張截圖幾乎相同才繼續。"""
+        self.stop.wait(self.delay)
+        end, last = time.time() + limit, None
+        while time.time() < end:
+            self.guard()
+            now = self.thumb(self.win.capture())
+            if last is not None and gap(last, now) < 1.5:
+                return
+            last = now
+            self.stop.wait(0.2 if self.delay else 0)
+
+    @staticmethod
+    def key_of(do):
+        return json.dumps({k: do[k] for k in ("text", "pos", "key") if k in do}, sort_keys=True)
+
+    def is_dead(self, do):
+        return self.key_of(do) in self.dead
+
+    def track(self, items, after, do, changed):
+        """記住哪些地方點了沒用，並告訴 DeepSeek 換地方。"""
+        self.feedback = ""
+        if similar(signature(items), signature(after)) < 0.7:
+            self.dead, self.counts = set(), {}  # 已經換到別的畫面
+            return
+        if not do or "invest" in do:
+            return
+        key = self.key_of(do)
+        self.counts[key] = self.counts.get(key, 0) + 1
+        if not changed or self.counts[key] >= 3:
+            self.dead.add(key)
+            self.feedback = f"剛才的動作 {self.counts[key]} 次都沒有離開這個畫面，請改點其他地方"
+            self.say("剛才點的地方沒有反應，換個地方試")
+
     @property
     def deposit_done(self):
         return self.deposit_misses >= 2
@@ -389,7 +501,31 @@ class Agent:
                 and not (self.mode == "money" and self.deposit_done))
 
     def clickable(self, items):
-        return [it for it in items if not self.blocked(it["text"])]
+        return [it for it in items if not self.blocked(it["text"])
+                and not self.is_dead({"text": simple(it["text"])})]
+
+    def icon_choices(self, items):
+        """可以嘗試的圖示按鈕，去掉已經試過沒用的。"""
+        if any(w in simple(i["text"]) for i in items for w in GIVE_UP_WORDS) and \
+                (has(items, "确定") or has(items, "确认")) and not (self.mode == "money" and self.deposit_done):
+            return []  # 可能是放棄探索的確認視窗
+        width, height = self.image.size
+        out = []
+        for icon in self.find_icons(self.image, items):
+            pos = [round(icon["x"] / width, 2), round(icon["y"] / height, 2)]
+            if not self.is_dead({"pos": pos}):
+                out.append({**icon, "pos": pos})
+        return out
+
+    def confirm_rule(self, items):
+        """「你確定要這麼做？」：要按的是下方的 ✓，不是卡片上的文字。"""
+        ask = next((i for i in items if "确定要这么做" in simple(i["text"])), None)
+        if not ask:
+            return None
+        wide = ask.get("w", 0) or self.image.size[0] * 0.08
+        icon = next((i for i in self.icon_choices(items)
+                     if abs(i["x"] - ask["x"]) < wide and 0 < i["y"] - ask["y"] < wide), None)
+        return ("按下方的 ✓ 確認", {"pos": icon["pos"]}, icon) if icon else None
 
     def note(self, items, did, reason, result):
         self.log.append({"screen": [i["text"] for i in items][:25],
@@ -459,6 +595,7 @@ class Agent:
     def watch_battle(self, tap, items):
         """記錄玩家這場戰鬥的部署與技能，下次重播。"""
         thumb, start = self.thumb(self.image), time.time()
+        speed = speed_label(items, self.image.size)
         self.think("這場戰鬥請你來打，我會記住部署順序和時間")
         tap.take()
         events, missing = [], 0
@@ -475,7 +612,7 @@ class Agent:
                 break  # 開啟選單後的操作不重播
             out.append({**e, "t": round(e["t"] - start, 3)})
         if out:
-            self.formulas.add_battle(self.theme, thumb, out)
+            self.formulas.add_battle(self.theme, thumb, out, speed)
             self.note(items, "記住一場戰鬥", "玩家示範", f"{len(out)} 個動作")
             self.think(f"記住這場戰鬥了，共 {len(out)} 個動作")
 
@@ -494,7 +631,7 @@ class Agent:
                 step, did, reason, error, do = self.next_step(items)
             except (ValueError, KeyError, TypeError):
                 did, reason, error, do = "無", "", "回覆格式錯誤", None
-            self.stop.wait(self.delay)
+            self.settle()
             after = self.look()
             changed = {i["text"] for i in after} != {i["text"] for i in items}
             good = changed and not error
@@ -516,12 +653,13 @@ class Agent:
                 if similar(signature(items), signature(after)) < 0.4:
                     self.tried = set()
                 self.last = did
+            self.track(items, after, do, changed)
             self.note(items, did, reason, error or ("畫面有變化" if changed else "畫面沒有變化"))
             self.stuck = 0 if good else self.stuck + 1
             if do and "invest" in do and self.deposit_done:
                 self.stuck = 0  # 存不進去代表存完了，接著離開
-            if self.stuck >= 6:
-                raise Handback("連續 6 次沒有進展")
+            if self.stuck >= 8:
+                raise Handback("連續 8 次沒有進展")
             items = after
 
     def next_step(self, items):
@@ -540,6 +678,12 @@ class Agent:
             self.think(f"{why}：{target['text']}")
             self.perform(do, target)
             return None, did, why, "", do
+        rule = self.confirm_rule(items)
+        if rule:
+            why, do, target = rule
+            self.think(why)
+            self.perform(do, target)
+            return None, "點擊 ✓", why, "", do
         sig = signature(items)
         # 嘗試新玩法的那幾輪，幹員和技能不照舊公式，交給 DeepSeek 想
         fresh = self.plays.exploring(self.theme, self.mode) and self.kind(items) in ("招募", "技能")
@@ -548,6 +692,9 @@ class Agent:
             if not step:
                 break
             do, target = step["do"], None
+            if self.is_dead(do):
+                self.used.add(id(step))
+                continue
             if do.get("quit") and not (self.mode == "money" and self.deposit_done):
                 self.used.add(id(step))
                 continue
@@ -625,9 +772,9 @@ class Agent:
             if found and found not in self.tried:
                 return go("這個主題有專屬加成，優先招募", found, "招募", name)
             if not found:
-                voucher = next((t for t in seen if star["voucher"] in t), None)
+                voucher = next((t for t in seen if "招募券" in t and star["class"] in t and len(t) <= 30), None)
                 if voucher and voucher not in self.tried:
-                    return go("先拿能招募電弧的券", voucher, "招募券", star["voucher"])
+                    return go("先拿能招募電弧的券", voucher, "招募券", star["class"])
                 # 特勤分隊已自帶電弧，不必佔用助戰
                 if self.squad != star["squad"]:
                     if "更新列表" in seen and self.refreshes < 2:
@@ -722,6 +869,8 @@ class Agent:
 
     def ask_step(self, items):
         choices = self.clickable(items)
+        if self.stuck or len(choices) < 6 or has(items, "确定") or has(items, "确认"):
+            choices = choices + self.icon_choices(items)
         word, level = THEMES[self.theme]
         goal = GOALS[self.mode]
         if self.mode == "money" and self.deposit_done:
@@ -733,16 +882,18 @@ class Agent:
             "tried": self.plays.table(self.theme, self.mode),
             "try_new": self.plays.exploring(self.theme, self.mode),
             "goal": goal, "player_note": self.cfg.get("goal", ""),
+            "feedback": self.feedback,
             "lessons": self.lessons, "recent": self.log[-6:],
             "screen": [it["text"] for it in items],
             "clickable": {str(i): it["text"] for i, it in enumerate(choices)},
         }, ensure_ascii=False)
-        self.think("思考中…")
+        prefix = "剛才那裡沒反應，換個地方。" if self.feedback else ""
+        self.think(prefix + "思考中…")
 
         def live(text):
             self.guard()  # 按下快捷鍵時，不必等模型說完
             if text:
-                self.think(text)
+                self.think(prefix + text)
         reply = self.ask(self.cfg["model"], SYSTEM, prompt, ACTION_SCHEMA, live)
         action, target = str(reply["action"]), str(reply["target"]).strip()
         reason = str(reply.get("reason", ""))
@@ -762,6 +913,10 @@ class Agent:
             if not target.isdecimal() or int(target) >= len(choices):
                 return None, f"點擊 {target}", reason, "沒有這個編號", None
             old = choices[int(target)]
+            if "pos" in old:
+                self.look()
+                self.perform({"pos": old["pos"]}, None)
+                return None, f"點擊{old['text']}", reason, "", {"pos": old["pos"]}
             now = next((i for i in self.look() if i["text"] == old["text"]
                         and abs(i["x"] - old["x"]) < 40 and abs(i["y"] - old["y"]) < 40), None)
             did, do = f"點擊「{old['text']}」", {"text": simple(old["text"])}
@@ -772,18 +927,25 @@ class Agent:
         return None, action, reason, "未知動作", None
 
     def fight(self, items):
-        thumb = self.thumb(self.image)
+        thumb, speed = self.thumb(self.image), speed_label(items, self.image.size)
         recipe = self.formulas.battle(self.theme, thumb)
-        if not recipe:
-            self.say("這場戰鬥沒有學過，請你來打")
-            tap = self.new_tap(self.win)
-            try:
-                self.watch_battle(tap, items)
-            finally:
-                tap.close()
-            return
+        if recipe:
+            return self.replay(items, recipe, speed)
+        tiles = self.formulas.tiles(self.theme, thumb)
+        if tiles and self.cfg.get("pause_think", True):
+            return self.think_fight(items, thumb, tiles, speed)
+        self.say("這張地圖沒有學過，請你來打")
+        tap = self.new_tap(self.win)
+        try:
+            self.watch_battle(tap, items)
+        finally:
+            tap.close()
+
+    def replay(self, items, recipe, speed):
         self.think(f"公式：這張圖我學過，照著部署 {len(recipe['events'])} 個動作")
         start = time.time()
+        if speed and recipe.get("speed") and speed != recipe["speed"]:
+            self.win.press(KEYS["F"])  # 速度要和示範時一樣
         for e in recipe["events"]:
             self.stop.wait(max(0.0, start + e["t"] - time.time()))
             self.guard()
@@ -793,12 +955,108 @@ class Agent:
                 self.win.drag(e["from"], e["to"], e["dur"])
         self.note(items, "重播戰鬥", "學過的公式", f"{len(recipe['events'])} 個動作")
         self.think("部署完成，等戰鬥結束")
+        self.wait_battle_end(start)
+
+    def wait_battle_end(self, start):
         missing = 0
         while missing < 3:
             if time.time() - start > 900:
                 raise Handback("戰鬥超過 15 分鐘")
-            self.stop.wait(0.7)
+            self.stop.wait(0.7 if self.delay else 0)
             missing = 0 if in_battle(self.look()) else missing + 1
+
+    def pause(self, want):
+        """用空白鍵切換暫停，並看畫面有沒有在動來確認。"""
+        for attempt in range(3):
+            self.guard()
+            a = self.win.capture()
+            self.stop.wait(0.35 if self.delay else 0)
+            if self.moving(a, self.win.capture()) != want:
+                return True
+            if attempt < 2:
+                self.win.press(KEYS["SPACE"])
+                self.stop.wait(0.35 if self.delay else 0)
+        return False
+
+    def read_battle(self, items):
+        """讀出幹員列的費用、目前費用、剩餘可部署數。"""
+        width, height = self.image.size
+        slots, cost, left = [], None, None
+        for it in sorted(items, key=lambda i: i["x"]):
+            text, x, y = simple(it["text"]), it["x"] / width, it["y"] / height
+            if BATTLE_WORD in text:
+                digits = re.findall(r"\d+", text)
+                left = int(digits[-1]) if digits else left
+            elif text.isdecimal() and len(text) <= 2:
+                if x > 0.88 and 0.6 < y < 0.82:
+                    cost = int(text)
+                elif y >= 0.78:
+                    slots.append({"cost": int(text), "x": round(x, 4)})
+        return slots, cost, left
+
+    def think_fight(self, items, thumb, tiles, speed):
+        """地圖學過、幹員不同：暫停思考 → 解除暫停 → 部署，成功的部署會存成新公式。"""
+        start, paused, events, failed, free = time.time(), 0.0, [], [], list(range(len(tiles)))
+        if speed == "1X" and self.cfg.get("fast", True):
+            self.win.press(KEYS["F"])
+            events.append({"t": 0.0, "key": "F"})
+        can_pause, missing, rounds = True, 0, 0
+        while free and rounds < 40 and time.time() - start < 900:
+            rounds += 1
+            items = self.look()
+            missing = 0 if in_battle(items) else missing + 1
+            if missing >= 3:
+                break
+            slots, cost, left = self.read_battle(items)
+            ready = [s for s in slots if cost is None or s["cost"] <= cost]
+            if missing or not ready or left == 0:
+                self.stop.wait(1 if self.delay else 0)
+                continue
+            began = time.time()
+            if can_pause:
+                self.think("先暫停，想一下怎麼部署")
+                can_pause = self.pause(True)
+            try:
+                prompt = json.dumps({
+                    "cost": cost, "slots": {i: s["cost"] for i, s in enumerate(ready)},
+                    "tiles": {i: tiles[i]["to"] for i in free}, "failed": failed[-8:],
+                    "facts": TIPS.get(self.theme, "")}, ensure_ascii=False)
+
+                def live(text):
+                    self.guard()
+                    if text:
+                        self.think("暫停思考：" + text)
+                plan = self.ask(self.cfg["model"], DEPLOY_SYSTEM, prompt, DEPLOY_SCHEMA, live)
+                action, slot, tile = plan["action"], int(plan["slot"]), int(plan["tile"])
+            except (ValueError, KeyError, TypeError):
+                action, slot, tile = "wait", -1, -1
+            if can_pause:
+                can_pause = self.pause(False)
+                paused += time.time() - began
+            if action != "deploy" or tile not in free or not 0 <= slot < len(ready):
+                self.stop.wait(1.5 if self.delay else 0)
+                continue
+            at, spot = round(time.time() - start - paused, 2), tiles[tile]
+            grab = [ready[slot]["x"], 0.92]
+            self.win.drag(grab, spot["to"], 0.3)
+            self.stop.wait(0.3 if self.delay else 0)
+            self.win.drag(spot["to"], spot["aim"], 0.2)
+            self.stop.wait(0.5 if self.delay else 0)
+            after = self.look()
+            now_left = self.read_battle(after)[2]
+            if left is not None and now_left is not None and now_left < left:
+                free.remove(tile)
+                events += [{"t": at, "from": grab, "to": spot["to"], "dur": 0.3},
+                           {"t": round(at + 0.6, 2), "from": spot["to"], "to": spot["aim"], "dur": 0.2}]
+                self.note(items, "部署幹員", str(plan.get("reason", "")), "成功")
+            else:
+                failed.append({"cost": ready[slot]["cost"], "tile": tile})
+                self.note(items, "部署幹員", str(plan.get("reason", "")), "放不下去，換位置")
+        if any("from" in e for e in events):
+            self.formulas.add_battle(self.theme, thumb, events, speed)
+        self.think("部署完成，等戰鬥結束")
+        if missing < 3:
+            self.wait_battle_end(start)
 
     def learn(self):
         """從這次紀錄整理經驗，最多 20 條。"""

@@ -1,4 +1,4 @@
-"""測試用的假遊戲視窗：首頁 START → 戰鬥（拖曳部署）→ FINISHED。"""
+"""測試用的假遊戲視窗：首頁 START → 戰鬥（拖曳部署）→ 要按 ✓ 的卡片 → FINISHED。"""
 import sys
 import tkinter as tk
 from pathlib import Path
@@ -27,11 +27,22 @@ def clicked():
     canvas.create_rectangle(640, 180, 740, 270, fill="#ff7a2f")
 
 
+def picked(e):
+    note("tick")
+    canvas.pack_forget()
+    label.config(text="FINISHED")
+
+
 def released(e):
     if e.x < 520:  # 從右下拖到左邊才算部署
         note("deploy")
-        canvas.pack_forget()
-        label.config(text="FINISHED")
+        label.config(text="PICK CARD")
+        canvas.delete("all")
+        canvas.config(bg="#103030")
+        canvas.create_oval(405, 120, 455, 170, fill="white", outline="white", tags="tick")
+        canvas.create_line(418, 146, 427, 155, 443, 136, fill="#103030", width=6, tags="tick")
+        canvas.unbind("<ButtonRelease-1>")
+        canvas.tag_bind("tick", "<Button-1>", picked)
 
 
 button = tk.Button(root, text="START", font=("Arial", 36), command=clicked)

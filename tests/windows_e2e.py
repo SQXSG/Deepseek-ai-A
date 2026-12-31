@@ -21,6 +21,7 @@ ctypes.WinDLL("shcore").SetProcessDpiAwareness(2)
 fatfish.DATA.mkdir(parents=True)
 brain.BATTLE_WORD = "DEPLOY"
 asked = []
+slow = threading.Event()
 
 
 class Ollama(http.server.BaseHTTPRequestHandler):
@@ -35,9 +36,18 @@ class Ollama(http.server.BaseHTTPRequestHandler):
             out = {"lessons": ["看到 START 時點擊它"]}
         else:
             asked.append(json.loads(body["messages"][1]["content"]))
-            out = {"reason": "THINKING OUT LOUD", "action": "key", "target": "SPACE"}
-            if len(asked) > 1:
-                out.update(action="handback", target="done")
+            if slow.is_set():
+                time.sleep(25)  # 模型還在想，玩家就按停止
+            seen = asked[-1]["clickable"]
+            text = [k for k, v in seen.items() if "PICK" in v]
+            icon = [k for k, v in seen.items() if "圖示" in v]
+            out = {"reason": "THINKING OUT LOUD", "action": "handback", "target": "done"}
+            if any("PICK" in t for t in asked[-1]["screen"]):
+                # 和玩家回報的一樣：先一直點文字，收到提醒後才改點圖示
+                out.update(action="click", target=(text or icon or ["99"])[0])
+            elif not any(a.get("space") for a in asked):
+                asked[-1]["space"] = True
+                out.update(action="key", target="SPACE")
         self.send_response(200)
         self.end_headers()
         text = json.dumps(out)
@@ -115,13 +125,36 @@ try:
     two = tmp / "two"
     game = begin("auto", two)
     assert pump(lambda: app.state == "idle", 120), app.state
-    game.kill()
+    assert "space" in two.read_text(), two.read_text()
+    assert any(a["feedback"] for a in asked), "no feedback after a dead click"
     print("log", plain(app.logbox.get("1.0", "end")))
-    assert two.read_text().split()[:3] == ["start", "deploy", "space"], two.read_text()
+    assert two.read_text().split()[:3] == ["start", "deploy", "tick"], two.read_text()
     assert not any("START" in x for a in asked for x in a["screen"]), "formula was not used"
     assert not any("THINKING" in x for a in asked for x in a["screen"]), "read its own overlay"
     assert any("THINKING" in t for t in thoughts), "thoughts were not shown"
     assert json.loads(fatfish.FORMULA_FILE.read_text(encoding="utf-8"))
+    # 3. 模型還在思考時停止：要立刻能再次操作與修改設定
+    slow.set()
+    app.formulas.data.clear()
+    app.win.u.SetForegroundWindow(app.win.w.HWND(app.win.find()))
+    pump(lambda: False, 0.5)
+    assert pump(app.win.attach, 15)
+    app.start()
+    before = len(asked)
+    assert pump(lambda: len(asked) > before, 30), "model was not asked"
+    app.halt_button.invoke()
+    assert app.state == "idle" and app.overlay.attributes("-alpha") == 0
+    app.mode.set("hard")
+    app.save_settings()
+    assert app.cfg["mode"] == "hard", "settings locked after stopping"
+    slow.clear()
+    began = time.time()
+    app.start_from_panel()
+    count = len(asked)
+    assert pump(lambda: len(asked) > count, 15), "could not start again after stopping"
+    print("restart after stop:", round(time.time() - began, 1), "s")
+    app.finish("test")
+    game.kill()
     print("E2E OK")
     code = 0
 except Exception as e:

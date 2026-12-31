@@ -5,10 +5,12 @@ import sys
 import threading
 import time
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 import checks
 from brain import KEYS, MODES, THEMES, Agent, Formulas, Handback, Plays, ask_ollama
+from vision import Reader
 
 HERE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("LOCALAPPDATA", str(HERE))) / "Fatfish"  # 設定與紀錄，更新時保留
@@ -26,6 +28,9 @@ DEFAULTS = {
     "goal": "",  # 玩家的補充說明
     "theme": "歲的界園志異",
     "mode": "auto",
+    "pause_think": True,  # 作戰時用空白鍵暫停思考
+    "fast": True,  # 作戰時用 F 切換 2 倍速
+    "overlay_pos": [0.5, 0.13],  # 提示框位置：中心 x、上緣 y（相對於遊戲視窗）
 }
 HOTKEYS = {c: ord(c) for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" if c not in KEYS}
 HOTKEYS.update({f"F{i}": 0x6F + i for i in range(1, 13)})
@@ -49,6 +54,7 @@ class GameWindow:
         import ctypes
         from ctypes import wintypes as w
         self.c, self.w, self.titles, self.hwnd, self.overlay = ctypes, w, titles, None, None
+        self.handles, self.halt = set(), None  # 可以按的提示列；停止旗標
         u = self.u = ctypes.WinDLL("user32")
         u.GetForegroundWindow.restype = w.HWND
         u.GetWindowTextW.argtypes = [w.HWND, w.LPWSTR, ctypes.c_int]
@@ -116,6 +122,8 @@ class GameWindow:
         return bool(self.hwnd)
 
     def check(self):
+        if self.halt and self.halt.is_set():
+            raise Handback("玩家停止")
         if not self.hwnd or not self.is_front():
             raise Handback("已離開明日方舟視窗")
 
@@ -140,6 +148,8 @@ class GameWindow:
         left, top, width, height = self.rect()
         if width < 1 or height < 1:
             return None
+        if self.u.GetAncestor(self.u.WindowFromPoint(p), 2) in self.handles:
+            return None  # 正在按提示列，不是在操作遊戲
         x, y = (p.x - left) / width, (p.y - top) / height
         return [round(x, 4), round(y, 4)] if 0 <= x < 1 and 0 <= y < 1 else None
 
@@ -150,9 +160,26 @@ class GameWindow:
             raise Handback("點擊位置超出遊戲視窗")
         px, py = left + int(x), top + int(y)
         hit = self.u.GetAncestor(self.u.WindowFromPoint(self.w.POINT(px, py)), 2)
-        if hit not in (self.hwnd, self.overlay):
+        if hit not in {self.hwnd, self.overlay} | self.handles:
             raise Handback("點擊位置被其他視窗擋住")
         return px, py
+
+    def let_through(self, on):
+        """操作期間讓提示列不擋滑鼠。"""
+        for h in list(self.handles):
+            style = self.u.GetWindowLongW(self.w.HWND(h), -20)
+            self.u.SetWindowLongW(self.w.HWND(h), -20, style | 0x20 if on else style & ~0x20)
+
+    def glide(self, x, y):
+        """把滑鼠移動過去，不直接跳到目標，讓遊戲和玩家都看得到移動。"""
+        p = self.w.POINT()
+        self.u.GetCursorPos(self.c.byref(p))
+        far = ((x - p.x) ** 2 + (y - p.y) ** 2) ** 0.5
+        steps = max(1, int((0.08 + min(far / 8000, 0.22)) / 0.012))
+        for i in range(1, steps + 1):
+            self.check()
+            self.u.SetCursorPos(p.x + (x - p.x) * i // steps, p.y + (y - p.y) * i // steps)
+            time.sleep(0.012)
 
     def click_at(self, x, y):
         _, _, width, height = self.rect()
@@ -164,28 +191,36 @@ class GameWindow:
         _, _, width, height = self.rect()
         ax, ay = self.point(start[0] * width, start[1] * height)
         bx, by = self.point(end[0] * width, end[1] * height)
-        self.u.SetCursorPos(ax, ay)
-        time.sleep(0.03)
-        self.u.mouse_event(0x0002, 0, 0, 0, 0)
+        self.let_through(True)
         try:
-            steps = max(1, int(min(max(seconds, 0.06), 3) / 0.015))
-            for i in range(1, steps + 1):
-                time.sleep(0.015)
-                self.check()
-                self.u.SetCursorPos(ax + (bx - ax) * i // steps, ay + (by - ay) * i // steps)
+            self.glide(ax, ay)
             time.sleep(0.03)
+            self.u.mouse_event(0x0002, 0, 0, 0, 0)
+            try:
+                steps = max(1, int(min(max(seconds, 0.06), 3) / 0.015))
+                for i in range(1, steps + 1):
+                    time.sleep(0.015)
+                    self.check()
+                    self.u.SetCursorPos(ax + (bx - ax) * i // steps, ay + (by - ay) * i // steps)
+                time.sleep(0.03)
+            finally:
+                self.u.mouse_event(0x0004, 0, 0, 0, 0)
         finally:
-            self.u.mouse_event(0x0004, 0, 0, 0, 0)
+            self.let_through(False)
 
     def click(self, x, y):
         self.check()
         px, py = self.point(x, y)
-        self.u.SetCursorPos(px, py)
-        time.sleep(0.08)
-        self.check()
-        self.u.mouse_event(0x0002, 0, 0, 0, 0)
-        time.sleep(0.06)
-        self.u.mouse_event(0x0004, 0, 0, 0, 0)
+        self.let_through(True)
+        try:
+            self.glide(px, py)
+            time.sleep(0.06)
+            self.check()
+            self.u.mouse_event(0x0002, 0, 0, 0, 0)
+            time.sleep(0.06)
+            self.u.mouse_event(0x0004, 0, 0, 0, 0)
+        finally:
+            self.let_through(False)
 
     def press(self, vk):
         self.check()
@@ -196,30 +231,6 @@ class GameWindow:
 
     def key_down(self, vk):
         return bool(self.u.GetAsyncKeyState(vk) & 0x8000)
-
-
-class Reader:
-    """畫面文字辨識。"""
-
-    def __init__(self):
-        self.engine = None
-
-    def __call__(self, image):
-        import numpy as np
-        if self.engine is None:
-            from rapidocr import RapidOCR
-            self.engine = RapidOCR()
-        out = self.engine(np.asarray(image.convert("RGB"))[:, :, ::-1].copy())
-        if out.boxes is None or out.txts is None:
-            return []
-        items = []
-        for box, text, score in zip(out.boxes, out.txts, out.scores):
-            text = text.strip()
-            if not text or float(score) < 0.6 or "大肥" in text:  # 略過自己的提示
-                continue
-            items.append({"text": text, "x": float(sum(p[0] for p in box)) / 4,
-                          "y": float(sum(p[1] for p in box)) / 4})
-        return items[:80]
 
 
 class App:
@@ -242,6 +253,7 @@ class App:
         self.reader = Reader()
         self.win = GameWindow(self.cfg["window_titles"])
         self.state, self.stop, self.was_down, self.messages = "idle", threading.Event(), False, []
+        self.round, self.worker, self.learn_cancel = 0, None, threading.Event()
 
         root = self.root = tk.Tk()
         root.title("大肥魚控制台")
@@ -280,10 +292,24 @@ class App:
         self.goal.grid(row=6, column=1)
         buttons = tk.Frame(box)
         buttons.grid(row=7, column=1, sticky="w", pady=6)
+        self.go = tk.Button(buttons, text="交給大肥魚", command=self.start_from_panel,
+                            bg="#3159e0", fg="white")
+        self.go.pack(side="left")
+        self.halt_button = tk.Button(buttons, text="停止", state="disabled", bg="#d93025", fg="white",
+                                     command=lambda: self.finish("你按了停止"))
+        self.halt_button.pack(side="left", padx=8)
         tk.Button(buttons, text="儲存設定", command=self.save_settings).pack(side="left")
         tk.Button(buttons, text="查看目前方法", command=self.show_method).pack(side="left", padx=8)
+        fights = tk.Frame(box)
+        fights.grid(row=8, column=1, sticky="w")
+        self.pause_think = tk.BooleanVar(value=self.cfg["pause_think"])
+        self.fast = tk.BooleanVar(value=self.cfg["fast"])
+        tk.Checkbutton(fights, text="作戰時暫停思考（空白鍵）", variable=self.pause_think,
+                       command=self.save_settings).pack(side="left")
+        tk.Checkbutton(fights, text="2 倍速（F）", variable=self.fast,
+                       command=self.save_settings).pack(side="left")
         self.logbox = tk.Text(box, width=54, height=7, state="disabled")
-        self.logbox.grid(row=8, column=0, columnspan=2)
+        self.logbox.grid(row=9, column=0, columnspan=2)
         self.show_learned()
         self.make_overlay()
         self.idle_text()
@@ -327,9 +353,9 @@ class App:
                 state = {"game": bool(hwnd), "ollama": models is not None,
                          "model": checks.has_model(models, self.cfg["model"]),
                          "rights": self.win.can_control(hwnd) if hwnd else None}
-                self.messages.append(("checks", state))
+                self.messages.append(("checks", state, 0))
             except Exception as e:  # 檢查失敗不能影響操作
-                self.messages.append(("log", f"狀態檢查失敗：{e}"))
+                self.messages.append(("log", f"狀態檢查失敗：{e}", 0))
                 time.sleep(10)
             time.sleep(2)
 
@@ -425,17 +451,46 @@ class App:
                                 wraplength=520, font=("Microsoft JhengHei UI", 11))
         self.thought.pack(fill="x")
 
-    def overlay_hwnd(self):
-        w = self.win.w
-        return self.win.u.GetAncestor(w.HWND(self.overlay.winfo_id()), 2)
+        # 旁邊的小把手可以拖曳，也有停止按鈕
+        g = self.grip = tk.Toplevel(self.root, bg="#17306e")
+        g.overrideredirect(True)
+        g.attributes("-topmost", True)
+        g.attributes("-alpha", 0.0)
+        move = tk.Label(g, text="✥ 拖曳", bg="#17306e", fg="white", cursor="fleur", padx=8, pady=4,
+                        font=("Microsoft JhengHei UI", 10))
+        move.pack(fill="x")
+        move.bind("<ButtonPress-1>", self.grab)
+        move.bind("<B1-Motion>", self.drag_overlay)
+        move.bind("<ButtonRelease-1>", lambda e: save(CONFIG_FILE, self.cfg))
+        tk.Button(g, text="停止", bg="#d93025", fg="white", relief="flat", padx=10,
+                  font=("Microsoft JhengHei UI", 10, "bold"),
+                  command=lambda: self.finish("你按了停止")).pack(fill="x")
+
+    def grab(self, event):
+        self.grabbed = (event.x_root, event.y_root, *self.cfg["overlay_pos"])
+
+    def drag_overlay(self, event):
+        x0, y0, px, py = self.grabbed
+        _, _, width, height = self.win.rect()
+        self.cfg["overlay_pos"] = [
+            round(min(max(px + (event.x_root - x0) / width, 0.05), 0.95), 4),
+            round(min(max(py + (event.y_root - y0) / height, 0.0), 0.9), 4)]
+        self.place_overlay()
+
+    def top_hwnd(self, window):
+        return self.win.u.GetAncestor(self.win.w.HWND(window.winfo_id()), 2)
 
     def place_overlay(self):
-        o = self.overlay
+        o, g = self.overlay, self.grip
         o.update_idletasks()
-        x, y, width, _ = self.win.rect()
-        left, top = x + (width - o.winfo_reqwidth()) // 2, y + 4
-        o.geometry(f"+{left}+{top}")
-        self.box = (left - x, 4, left - x + o.winfo_reqwidth(), 4 + o.winfo_reqheight())
+        x, y, width, height = self.win.rect()
+        wide, tall = o.winfo_reqwidth() + 4 + g.winfo_reqwidth(), o.winfo_reqheight()
+        px, py = self.cfg["overlay_pos"]
+        left = int(min(max(width * px - wide / 2, 0), max(width - wide, 0)))
+        top = int(min(max(height * py, 0), max(height - tall, 0)))
+        o.geometry(f"+{x + left}+{y + top}")
+        g.geometry(f"+{x + left + o.winfo_reqwidth() + 4}+{y + top}")
+        self.box = (left, top, left + wide, top + max(tall, g.winfo_reqheight()))
         if self.mask:
             self.mask = self.box
 
@@ -444,18 +499,24 @@ class App:
         self.place_overlay()
 
     def show_overlay(self, text):
-        o, u, w = self.overlay, self.win.u, self.win.w
+        o, g, u, w = self.overlay, self.grip, self.win.u, self.win.w
         self.banner.config(text=text)
         if text:
             self.show_thought("看一下畫面…")
-        o.attributes("-alpha", 0.92 if text else 0.0)
+        # 半透明，後面的遊戲資訊仍然看得到
+        o.attributes("-alpha", 0.62 if text else 0.0)
+        g.attributes("-alpha", 0.8 if text else 0.0)
         o.update_idletasks()
-        hwnd = self.win.overlay = self.overlay_hwnd()
-        style = u.GetWindowLongW(w.HWND(hwnd), -20)
-        # LAYERED | TRANSPARENT | TOOLWINDOW | NOACTIVATE
-        u.SetWindowLongW(w.HWND(hwnd), -20, style | 0x80000 | 0x20 | 0x80 | 0x8000000)
-        # 不讓提示框出現在截圖裡；舊版 Windows 不支援時，改為忽略那個區域
-        hidden = u.SetWindowDisplayAffinity(w.HWND(hwnd), 0x11)
+        hidden = True
+        self.win.overlay = self.top_hwnd(o)
+        self.win.handles = {self.top_hwnd(g)} if text else set()
+        for window, through in ((o, True), (g, not text)):
+            hwnd = w.HWND(self.top_hwnd(window))
+            # LAYERED | TOOLWINDOW | NOACTIVATE，提示文字再加 TRANSPARENT
+            style = u.GetWindowLongW(hwnd, -20) | 0x80000 | 0x80 | 0x8000000
+            u.SetWindowLongW(hwnd, -20, style | 0x20 if through else style & ~0x20)
+            # 不讓提示框出現在截圖裡；舊版 Windows 不支援時，改為忽略那個區域
+            hidden = bool(u.SetWindowDisplayAffinity(hwnd, 0x11)) and hidden
         self.mask = None if hidden or not text else self.box
 
     def read_screen(self, image):
@@ -491,7 +552,9 @@ class App:
             self.mode.set(self.cfg["mode"])
             self.write("請先停止操作，再修改設定")
             return
-        self.cfg.update(theme=self.theme.get(), mode=self.mode.get(), hotkey=self.hotkey.get(), model=self.model.get().strip() or DEFAULTS["model"],
+        self.cfg.update(theme=self.theme.get(), mode=self.mode.get(), hotkey=self.hotkey.get(),
+                        pause_think=bool(self.pause_think.get()), fast=bool(self.fast.get()),
+                        model=self.model.get().strip() or DEFAULTS["model"],
                         goal=self.goal.get("1.0", "end").strip())
         save(CONFIG_FILE, self.cfg)
         self.was_down = True
@@ -502,70 +565,110 @@ class App:
         down = self.win.key_down(HOTKEYS[self.cfg["hotkey"]])
         if down and not self.was_down:
             if self.state == "running":
-                self.stop.set()
-                self.show_overlay("")
-            elif self.state == "idle" and self.win.attach():
+                self.finish(f"你按了 {self.cfg['hotkey']}")
+            elif self.win.attach():
                 self.start()
         self.was_down = down
         while self.messages:
-            kind, value = self.messages.pop(0)
+            kind, value, number = self.messages.pop(0)
+            current = number == self.round and self.state == "running"
             if kind == "checks":
                 self.show_checks(value)
             elif kind == "log":
                 self.write(value)
             elif kind == "think":
-                newest = not any(k == "think" for k, _ in self.messages)
-                if newest and self.state == "running" and not self.stop.is_set():
+                newest = not any(m[0] == "think" for m in self.messages)
+                if newest and current:
                     self.show_thought(value)
-            elif kind == "learning":
-                self.state = "learning"
-                self.show_overlay("")
-                self.status.config(text=f"已交還控制權：{value}\n大肥魚正在學習這次操作…")
-            else:
-                self.state = "idle"
+            elif kind == "ended":
+                if current:
+                    self.finish(value)
+            elif kind == "learned":
+                self.write(value)
                 self.show_learned()
-                self.idle_text(value)
         self.root.after(30, self.tick)
 
+    def finish(self, reason):
+        """立刻停止並交還控制權。整理經驗在背景進行，不影響其他操作。"""
+        if self.state != "running":
+            return
+        self.stop.set()
+        self.state = "idle"
+        self.show_overlay("")
+        self.go.config(state="normal")
+        self.halt_button.config(state="disabled")
+        self.idle_text(f"已停止：{reason}")
+
+    def start_from_panel(self):
+        """從控制台開始：先把遊戲視窗叫到最上層。"""
+        hwnd = self.win.find()
+        if not hwnd:
+            self.write("還沒找到明日方舟視窗，請先啟動遊戲")
+            return
+        u, h = self.win.u, self.win.w.HWND(hwnd)
+        if u.IsIconic(h):
+            u.ShowWindow(h, 9)
+        u.SetForegroundWindow(h)
+        self.root.after(400, self.try_start)
+
+    def try_start(self):
+        if self.state == "idle" and self.win.attach():
+            self.start()
+        elif self.state == "idle":
+            self.write(f"請點一下遊戲畫面，再按 {self.cfg['hotkey']}")
+
     def start(self):
+        self.learn_cancel.set()  # 還在整理上次的經驗就先放棄，優先開始
+        self.learn_cancel = threading.Event()
         self.state, self.stop = "running", threading.Event()
+        self.round += 1
         key, mode = self.cfg["hotkey"], self.cfg["mode"]
         doing = "大肥魚正在學習" if mode == "watch" else "大肥魚正在操作"
         self.status.config(text=f"{doing}（{MODES[mode][0]}），按 {key} 停止")
+        self.go.config(state="disabled")
+        self.halt_button.config(state="normal")
         self.show_overlay(f"{doing}　按 {key} 停止")
-        threading.Thread(target=self.work, args=(self.stop,), daemon=True).start()
+        args = (self.stop, self.learn_cancel, self.round, self.worker)
+        self.worker = threading.Thread(target=self.work, args=args, daemon=True)
+        self.worker.start()
 
-    def work(self, stop):
-        say = lambda text: self.messages.append(("log", text))
-        think = lambda text: self.messages.append(("think", text))
+    def work(self, stop, learn_cancel, number, previous):
+        def post(kind, value):
+            self.messages.append((kind, value, number))
         try:
-            agent = Agent(self.win, self.read_screen, ask_ollama, dict(self.cfg), self.lessons,
-                          self.formulas, stop, self.plays, say, think)
+            if previous:
+                previous.join(10)  # 等上一次完全結束，避免兩個同時操作
+            if stop.is_set():
+                return
+            self.win.halt = stop
+            agent = Agent(self.win, self.read_screen, partial(ask_ollama, cancel=stop), dict(self.cfg),
+                          self.lessons, self.formulas, stop, self.plays,
+                          partial(post, "log"), partial(post, "think"))
             try:
                 reason = agent.run()
             finally:  # 就算中途出錯，也保留已學會的公式
                 save(FORMULA_FILE, self.formulas.data)
                 save(PLAY_FILE, self.plays.data)
-            self.messages.append(("learning", reason))
-            say(f"已交還：{reason}")
+            post("log", f"已交還：{reason}")
+            post("ended", reason)
             if agent.log:
                 with LOG_FILE.open("a", encoding="utf-8") as f:
                     f.write(json.dumps({"time": datetime.now().isoformat(timespec="seconds"),
                                         "end": reason, "log": agent.log}, ensure_ascii=False) + "\n")
             try:
+                agent.ask = partial(ask_ollama, cancel=learn_cancel)
                 self.lessons = agent.learn()
                 save(LESSON_FILE, self.lessons)
-                note = f"已交還：{reason}。目前有 {len(self.lessons)} 條經驗"
+                post("learned", f"經驗已整理，目前有 {len(self.lessons)} 條")
             except (Handback, ValueError, KeyError, TypeError) as e:
-                note = f"已交還：{reason}。這次沒有學到經驗（{e}）"
+                post("learned", f"這次沒有整理出經驗（{e}）")
         except Exception as e:  # 任何錯誤都要交還控制權並顯示原因
-            self.messages.append(("learning", "程式錯誤"))
-            say(f"錯誤：{type(e).__name__}: {e}")
-            note = "程式發生錯誤，請看下方訊息"
-        self.messages.append(("idle", note))
+            post("log", f"錯誤：{type(e).__name__}: {e}")
+            post("ended", "程式發生錯誤，請看下方訊息")
 
     def close(self):
         self.stop.set()
+        self.learn_cancel.set()
         self.root.destroy()
 
 
