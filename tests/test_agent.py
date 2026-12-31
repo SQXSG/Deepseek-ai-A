@@ -80,7 +80,7 @@ a = agent(w, [("click", "0"), ("handback", "x")])
 assert a.run() == "x" and w.did == ["开始探索"]
 assert '"clickable": {"0": "开始探索"}' in a.asked[0]
 w = Win({"a": S["a"]}, lambda n, d: n, "a")
-assert "沒進展" in agent(w, [("click", "1")] * 8).run() and not w.did
+assert "沒進展" in agent(w, [("click", "1")] * 14).run() and not w.did
 w = Win({"a": S["a"], "b": [it("充值")]}, lambda n, d: "b", "a")
 assert "充值" in agent(w, [("click", "0")]).run()
 stop = threading.Event()
@@ -190,7 +190,7 @@ a.run()
 assert w.did == ["确认投资"] * 5 + [0x1B, "放弃探索", "开始探索"], w.did
 assert a.runs == 1 and a.deposit_misses == 0
 w = Win({"m": [it("洪陆楼"), it("放弃探索", 4, 4)]}, lambda n, d: n, "m")
-a = agent(w, [("click", "1")] * 8, mode="money")
+a = agent(w, [("click", "1")] * 14, mode="money")
 a.run()
 assert not w.did, "gave up before depositing"
 w = Win({"m": [it("當前儲備餘額已達上限")]}, None, "m")

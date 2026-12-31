@@ -13,6 +13,9 @@ label.pack(pady=(130, 30))
 canvas = tk.Canvas(root, width=860, height=280, bg="white", highlightthickness=0)
 
 
+reveal = tk.Canvas(root, bg="#30343c", highlightthickness=0)
+
+
 def note(text):
     with out.open("a") as f:
         f.write(text + "\n")
@@ -30,7 +33,18 @@ def clicked():
 def picked(e):
     note("tick")
     canvas.pack_forget()
+    label.pack_forget()
+    reveal.place(x=0, y=0, relwidth=1, relheight=1)  # 沒有文字的展示畫面
+    for i in range(6):
+        reveal.create_polygon(350 + i * 80, 420, 380 + i * 80, 350, 410 + i * 80, 420, fill="white")
+    reveal.create_oval(300, 60, 560, 320, fill="#7f8fa6", outline="")
+
+
+def tapped(e):
+    note("tap")
+    reveal.place_forget()
     label.config(text="FINISHED")
+    label.pack(pady=(130, 30))
 
 
 def released(e):
@@ -49,6 +63,7 @@ button = tk.Button(root, text="START", font=("Arial", 36), command=clicked)
 button.pack()
 canvas.bind("<ButtonPress-1>", lambda e: None)
 canvas.bind("<ButtonRelease-1>", released)
+reveal.bind("<Button-1>", tapped)
 root.bind("<space>", lambda e: note("space"))
 root.after(300, lambda: (root.lift(), root.focus_force()))
 root.after(180000, root.destroy)

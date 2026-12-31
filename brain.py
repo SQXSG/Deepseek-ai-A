@@ -458,6 +458,7 @@ class Agent:
         self.used = set()  # 這個畫面已試過而沒有效果的公式
         self.deposits, self.deposit_misses, self.stuck = 0, 0, 0
         self.plays = plays or Plays()
+        self.asked_here = 0  # 在同一個畫面問過模型幾次
         self.rescues, self.rescue_limit = 0, 8  # 自己想辦法的次數；用完才交還
         self.places, self.place = [], -1  # 看過的畫面
         self.trail, self.banned, self.steps, self.spins = [], {}, 0, 0
@@ -591,7 +592,7 @@ class Agent:
         self.feedback = ""
         a, c = signature(items), signature(after)
         if similar(a, c) < 0.7 and (len(a) > 1 or len(c) > 1 or changed):
-            self.dead, self.counts, self.rescues = set(), {}, 0  # 已經換到別的畫面
+            self.dead, self.counts, self.rescues, self.asked_here = set(), {}, 0, 0  # 已經換到別的畫面
             return
         if not do or "invest" in do:
             return
@@ -996,7 +997,8 @@ class Agent:
             self.win.click(target["x"], target["y"])
 
     def ask_step(self, items):
-        if self.stuck >= 4:  # 問了幾次都沒進展，先自己換方法
+        self.asked_here += 1
+        if self.asked_here > 4 and self.stuck >= 4:  # 問了幾次都沒進展，先自己換方法
             return self.rescue(items, "同一個畫面試了幾次都沒進展")
         choices = self.clickable(items)
         if self.stuck or len(choices) < 6 or has(items, "确定") or has(items, "确认"):

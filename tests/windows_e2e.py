@@ -128,7 +128,7 @@ try:
     assert "space" in two.read_text(), two.read_text()
     assert any(a["feedback"] for a in asked), "no feedback after a dead click"
     print("log", plain(app.logbox.get("1.0", "end")))
-    assert two.read_text().split()[:3] == ["start", "deploy", "tick"], two.read_text()
+    assert two.read_text().split()[:4] == ["start", "deploy", "tick", "tap"], two.read_text()
     assert not any("START" in x for a in asked for x in a["screen"]), "formula was not used"
     assert not any("THINKING" in x for a in asked for x in a["screen"]), "read its own overlay"
     assert any("THINKING" in t for t in thoughts), "thoughts were not shown"
