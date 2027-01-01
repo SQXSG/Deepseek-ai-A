@@ -322,6 +322,12 @@ class GameWindow:
         finally:
             self.acting, self.acted_at = False, time.time()
 
+    def key_hit(self, vk, was_down):
+        """回傳 (現在是否按著, 是否剛按下)。就算按得很快、中間沒查到，也會算一次。"""
+        state = self.u.GetAsyncKeyState(vk)
+        down = bool(state & 0x8000)
+        return down, (down or bool(state & 1)) and not was_down
+
     def key_down(self, vk):
         return bool(self.u.GetAsyncKeyState(vk) & 0x8000)
 
@@ -344,7 +350,9 @@ class UserWatch:
         """只在大肥魚操控時執行。"""
         p, base, since = self.win.w.POINT(), None, 0.0
         # 剛開始就按著的鍵（例如快捷鍵）要先放開才算
-        held = {vk for vk in range(1, 255) if self.win.key_down(vk)}
+        # 快捷鍵與評價鍵由介面查詢，這裡不碰，才不會把「剛按過」的記錄用掉
+        keys = [vk for vk in range(1, 255) if vk not in self.ignore]
+        held = {vk for vk in keys if self.win.key_down(vk)}
         while not stop.wait(0.03):
             now = time.time()
             if self.win.acting or now - self.win.acted_at < 0.12:
@@ -356,9 +364,9 @@ class UserWatch:
             elif abs(p.x - base[0]) + abs(p.y - base[1]) > self.MOVE:
                 self.touch()
                 base = None
-            down = {vk for vk in range(1, 255) if self.win.key_down(vk)}
+            down = {vk for vk in keys if self.win.key_down(vk)}
             held &= down
-            if down - held - self.ignore:
+            if down - held:
                 self.touch()
 
 
@@ -706,8 +714,12 @@ class App:
 
     def check_votes(self):
         """自主學習時，玩家評價目前的思路（介面或作戰都可以）；每 2 秒一次。"""
-        down = {k for k in ("like", "dislike") if self.win.key_down(HOTKEYS[self.cfg[k]])}
-        fresh, self.vote_down = down - self.vote_down, down
+        fresh = set()
+        for k in ("like", "dislike"):
+            down, hit = self.win.key_hit(HOTKEYS[self.cfg[k]], k in self.vote_down)
+            (self.vote_down.add if down else self.vote_down.discard)(k)
+            if hit:
+                fresh.add(k)
         if not fresh or self.cfg["mode"] != "auto" or not self.agent or not self.win.is_front():
             return
         wait = 2 - (time.time() - self.voted)
@@ -822,8 +834,8 @@ class App:
         self.idle_text("設定已儲存")
 
     def tick(self):
-        down = self.win.key_down(HOTKEYS[self.cfg["hotkey"]])
-        if down and not self.was_down:
+        down, hit = self.win.key_hit(HOTKEYS[self.cfg["hotkey"]], self.was_down)
+        if hit:
             if self.state == "running":
                 self.finish(f"你按了 {self.cfg['hotkey']}")
             elif self.win.attach():
@@ -985,6 +997,8 @@ class App:
         votes = f"　{self.cfg['like']} 認同　{self.cfg['dislike']} 不認同" if mode == "auto" else ""
         self.doing, self.resting = f"{doing}　按 {key} 停止{votes}", False
         self.flash = self.banner_now = None
+        for k in ("like", "dislike"):  # 開始前按過的不算
+            self.win.key_hit(HOTKEYS[self.cfg[k]], False)
         self.show_overlay(self.doing)
         # 一般學習本來就是玩家在操作，不需要待機
         self.user = None if mode == "watch" else UserWatch(
