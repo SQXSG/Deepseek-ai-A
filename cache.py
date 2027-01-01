@@ -36,7 +36,7 @@ def clean(data, everything=False):
                 if total > LOG_LIMIT // 3:
                     break
                 keep.append(line)
-            log.write_text("".join(x + "\n" for x in reversed(keep)), encoding="utf-8")
+            log.write_text("".join(x + "\n" for x in reversed(keep)), encoding="utf-8", newline="\n")
             count, freed = count + 1, freed + size - log.stat().st_size
     except OSError:
         pass
