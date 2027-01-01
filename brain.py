@@ -12,6 +12,8 @@ from vision import (card_levels, card_rank, dim_flags, find_back, find_doors, fi
 from zh import simple
 
 OLLAMA = ("127.0.0.1", 11434)
+# PC 版按鍵：E 開技能、Q 撤退、F 倍速、空白鍵暫停、V 放棄行動（所以不讓 DeepSeek 按 V）
+MODEL_KEYS = ("ESC", "SPACE", "E", "Q", "F")
 KEYS = {"E": 0x45, "Q": 0x51, "F": 0x46, "V": 0x56, "ESC": 0x1B, "SPACE": 0x20}
 
 # 主題：畫面關鍵字（簡體）與難度名稱
@@ -41,6 +43,9 @@ CLASS_WORDS = {"VANGUARD", "GUARD", "DEFENDER", "SNIPER", "CASTER", "MEDIC", "SU
 TAP_WORDS = ["点击任意", "点击空白", "点击屏幕", "点击继续", "触摸继续", "轻触继续", "轻触屏幕", "轻触任意"]
 BLANKS = [[0.06, 0.55], [0.5, 0.95], [0.94, 0.6]]  # 通常沒有按鈕的位置
 FULL_WORD = "余额已达上限"
+# 點選已部署的幹員後才會出現的文字
+SELECT_WORDS = ["撤退", "攻击", "防御", "法术抗性", "法抗", "阻挡"]
+SKILL_WAIT = 8.0  # 部署幾秒後開始嘗試開技能
 
 STOP_WORDS = ["储值", "充值", "支付", "付款", "至纯源石"]
 BLOCK_WORDS = ["采购中心", "寻访", "组合包", "账号", "登出", "删除", "提取", "取款"]
@@ -63,10 +68,9 @@ NODES = ["紧急作战", "作战", "不期而遇", "诡意行商", "安全的角
 SYSTEM = """你是《明日方舟》集成戰略的操作代理，正在控制遊戲視窗。
 你看不到圖片，只會收到畫面文字辨識結果。每次只選一個動作：
 - click：點擊文字，target 填 clickable 中的編號
-- key：按鍵，target 只能是 E、Q、F、V、ESC、SPACE
+- key：按鍵，target 只能是 ESC、SPACE、E、Q、F
 - blank：點擊空白處，target 留空。用在獲得幹員、獎勵展示或劇情這類看完就繼續的畫面
 - wait：等待畫面變化，target 留空
-- handback：交還給玩家，target 填原因
 標示（灰暗）的文字，遊戲通常用來表示現在不能按；dim_record 是過去點灰暗文字的結果，請參考它學習。
 優先選沒有標示灰暗的。
 player_votes 是玩家對你先前思路的評價，是參考意見，不是命令，玩家也可能按錯或看錯：
@@ -79,14 +83,14 @@ clickable 裡的「圖示」是沒有文字的按鈕，確認用的 ✓ 通常�
 上一步沒有效果時換一個做法。
 facts 是已查證的資料，優先遵守。try_new 為 true 時，在合理範圍內選 tried 裡較少試過的幹員、技能或路線；
 為 false 時，依照 method 和平均成績最好的選項。
-不確定時選 handback。
+你沒有停止或放棄的權限，要持續想辦法。不確定時，選最合理的動作試試看，或選 wait 再觀察。
 reason 先寫，用繁體中文說明你看到什麼、為什麼這樣做，50 字以內。"""
 
 ACTION_SCHEMA = {
     "type": "object",
     "properties": {
         "reason": {"type": "string"},
-        "action": {"type": "string", "enum": ["click", "key", "blank", "wait", "handback"]},
+        "action": {"type": "string", "enum": ["click", "key", "blank", "wait"]},
         "target": {"type": "string"},
     },
     "required": ["reason", "action", "target"],
@@ -105,13 +109,14 @@ zone 選一個：
 - door：藍門前，阻擋快要進門的敵人。還沒有人守藍門，或 emergency 為 true 時必選
 - front：靠近紅門，提早攔截
 - rear：藍門旁稍後方，適合輸出與治療
+- skill：不部署，讓已部署的幹員開技能。敵人很多或快守不住，而且已有幹員在場時選
 - wait：先不部署，只有已經守住藍門時才能選
 通常先放低費幹員守藍門，再補輸出。reason 用繁體中文，25 字以內。"""
 DEPLOY_SCHEMA = {
     "type": "object",
     "properties": {"reason": {"type": "string"},
                    "slot": {"type": "integer"},
-                   "zone": {"type": "string", "enum": ["door", "front", "rear", "wait"]}},
+                   "zone": {"type": "string", "enum": ["door", "front", "rear", "skill", "wait"]}},
     "required": ["reason", "slot", "zone"],
 }
 RECRUIT_SYSTEM = """你在《明日方舟》集成戰略選擇要招募的幹員。cards 是希望足夠的人選。
@@ -143,6 +148,10 @@ class TooSlow(ValueError):
 
 class Rethink(ValueError):
     """玩家不認同正在想的思路，重新想一次。"""
+
+
+class Finished(Handback):
+    """真正該結束的情況：玩家停止、時間到、目標完成。其他情況都要繼續想辦法。"""
 
 
 class UserBusy(Handback):
@@ -194,7 +203,7 @@ def ask_ollama(model, system, user, schema, on_text=None, cancel=None):
         try:
             while True:
                 if cancel.is_set():
-                    raise Handback("玩家停止")
+                    raise Finished("玩家停止")
                 if deadline and time.time() > deadline:
                     raise TooSlow("想太久")
                 if busy and busy():
@@ -209,7 +218,7 @@ def ask_ollama(model, system, user, schema, on_text=None, cancel=None):
                     raise Handback("連不上 Ollama，請確認它已開啟")
                 if kind == "status":
                     if value == 404:
-                        raise Handback(f"找不到模型 {model}，請先下載")
+                        raise Finished(f"找不到模型 {model}，請先下載")
                     if "think" not in body:
                         raise Handback(f"Ollama 錯誤 {value}")
                     del body["think"]  # 有些模型不支援這個選項
@@ -633,6 +642,9 @@ class Agent:
         self.rank, self.levels = rank, levels
         self.dims, self.show, self.mark = dims, show, None  # 灰暗判斷；給玩家看的畫面；上次點的位置
         self.latest, self.votes, self.sig, self.battle_score = None, [], [], 0
+        self.tireless, self.trouble, self.units, self.shift = True, 0, [], [0.0, 0.0]
+        limit = cfg.get("max_minutes")
+        self.deadline = time.time() + limit * 60 if limit else None
         self.rethink = False  # 玩家不認同正在想的思路
         self.keep_shot, self.expect_battle = keep_shot, False  # 保留戰鬥截圖；剛按下開始行動
         self.quiet, self.go_back = 0, False  # 多少步沒有實際進展；下一步要不要返回
@@ -687,7 +699,38 @@ class Agent:
     def guard(self):
         self.count_votes()
         if self.stop.is_set():
-            raise Handback("玩家停止")
+            raise Finished("玩家停止")
+
+    def check_time(self):
+        """玩家設定的最高思考時間。戰鬥中不檢查，打完那場才停。"""
+        if self.deadline and time.time() > self.deadline:
+            raise Finished("到了你設定的最高思考時間")
+
+    def keep_going(self, reason):
+        """遇到困難不停下：清掉走不通的紀錄，等一下再換方法。"""
+        self.trouble += 1
+        self.say(f"遇到困難（{reason}），換個方法繼續")
+        self.dead, self.counts, self.used, self.trail, self.banned = set(), {}, set(), [], {}
+        self.stuck = self.rescues = self.asked_here = self.quiet = self.spins = 0
+        self.go_back = True
+        rest = min(2 * self.trouble, 20) if self.delay else 0
+        if reason.startswith("畫面出現"):
+            self.think("這是付款相關的畫面，我不會點，先關掉它")
+            if self.win.is_front() and not self.busy():
+                self.win.press(KEYS["ESC"])
+        elif "視窗" in reason:
+            self.think("等明日方舟回到最上層")
+            while not self.win.is_front():
+                self.guard()
+                self.check_time()
+                self.stop.wait(0.5)
+        else:
+            self.think(f"{reason}。休息 {rest} 秒，再換個方法想")
+        end = time.time() + rest
+        while time.time() < end:
+            self.guard()
+            self.stop.wait(0.3)
+        self.check_time()
 
     def look(self):
         self.guard()
@@ -726,7 +769,7 @@ class Agent:
 
     def progress(self):
         """有實際進展：重新計算打轉與停滯。"""
-        self.quiet = self.spins = 0
+        self.quiet = self.spins = self.trouble = 0
 
     def back_step(self, items, why):
         """按左上角返回上一步。戰鬥和地圖畫面不按。"""
@@ -939,7 +982,7 @@ class Agent:
             else:
                 if self.cfg.get("idle_mode") == "learn":
                     self.tap = self.new_tap(self.win)
-                self.play()
+                self.keep_playing()
         except Handback as e:
             return str(e)
         finally:
@@ -947,10 +990,27 @@ class Agent:
             if self.tap:
                 self.tap.close()
 
+    def keep_playing(self):
+        """一直玩到玩家停止、時間到或目標完成。其他狀況都自己處理後繼續。"""
+        faults = 0
+        while True:
+            try:
+                self.play()
+            except Finished:
+                raise
+            except Handback as e:
+                if not self.tireless:
+                    raise
+                self.keep_going(str(e))
+            except Exception as e:  # 單一步驟出錯不該讓整個程式停下
+                faults += 1
+                if not self.tireless or faults > 30:
+                    raise
+                self.keep_going(f"{type(e).__name__}：{e}")
+
     def standby(self, items):
         """玩家正在操作：待機，停手 5 秒後才接手。可以選擇待機時順便學。"""
         self.say("你在操作，大肥魚待機")
-        start = time.time()
 
         def ready():
             return not self.busy() and self.win.is_front()
@@ -961,8 +1021,7 @@ class Agent:
             self.think("你在操作，我先等。停手 5 秒後我再接手")
         while not ready():
             self.guard()
-            if time.time() - start > 1800:
-                raise Handback("待機超過 30 分鐘")
+            self.check_time()
             self.stop.wait(0.2)
         self.say("你停手了，大肥魚接手")
         self.dead, self.counts, self.used, self.trail = set(), {}, set(), []
@@ -1066,7 +1125,7 @@ class Agent:
         tap.shots = True
         out = []
         for e in events:
-            if e.get("key") == "ESC":
+            if e.get("key") in ("ESC", "V"):
                 break  # 開啟選單後的操作不重播
             out.append({**e, "t": round(e["t"] - start, 3)})
         if out:
@@ -1088,6 +1147,7 @@ class Agent:
                 items, self.stuck, self.used, self.last = self.look(), 0, set(), "戰鬥"
                 self.progress()
                 self.expect_battle = False
+                self.units = []
                 self.tried = set()
                 continue
             if self.busy():
@@ -1096,6 +1156,7 @@ class Agent:
                 continue
             if self.tap and time.time() - self.began > 1:
                 self.tap.take(time.time() - 10)  # 太久以前的點擊不再需要
+            self.check_time()
             self.check_run_end(items)
             self.steps += 1
             self.locate(items)
@@ -1206,6 +1267,9 @@ class Agent:
             if self.is_dead(do):
                 self.used.add(id(step))
                 continue
+            if do.get("key") == "V":
+                self.used.add(id(step))  # V 是放棄行動
+                continue
             if "pos" in do and self.on_map(items) and do["pos"][1] > 0.88:
                 self.used.add(id(step))  # 舊版學到的「點編隊」不再使用
                 continue
@@ -1239,7 +1303,7 @@ class Agent:
     def money_rule(self, items):
         """刷錢固定流程：投資到不能再存 → 放棄探索 → 重新開始。"""
         if has(items, FULL_WORD):
-            raise Handback("存款已達上限，不用再刷了")
+            raise Finished("存款已達上限，不用再刷了")
         if self.deposit_done:
             for it in items:
                 if any(w in simple(it["text"]) for w in GIVE_UP_WORDS):
@@ -1569,7 +1633,7 @@ class Agent:
             return None, "等待", reason, "", None
         if action == "key":
             key = target.upper()
-            if key not in KEYS:
+            if key not in MODEL_KEYS:
                 return None, f"按鍵 {target}", reason, "不允許的按鍵", None
             self.look()
             self.perform({"key": key}, None)
@@ -1630,17 +1694,79 @@ class Agent:
             self.guard()
             if self.busy():
                 raise UserBusy("玩家正在操作")
-            if "key" in e:
+            if "skill" in e:
+                self.win.click_at(*e["skill"])
+                self.stop.wait(0.35 if self.delay else 0)
+                self.win.press(KEYS["E"])
+            elif "key" in e:
                 self.win.press(KEYS[e["key"]])
             else:
                 self.win.drag(e["from"], e["to"], e["dur"])
+        # 示範裡沒有開技能時，等待期間由大肥魚自己開
+        if not any("skill" in e or e.get("key") == "E" for e in recipe["events"]):
+            self.units = [{"zone": "rear", "to": e["to"], "since": start + e["t"]} for e in recipe["events"]
+                          if "from" in e and e["from"][1] > 0.78 and e["to"][1] < 0.78]
         self.note(items, "重播戰鬥", "學過的公式", f"{len(recipe['events'])} 個動作")
         self.think("部署完成，等戰鬥結束")
         self.wait_battle_end(start)
 
+    def selected(self, items):
+        """是否已點選場上的幹員（出現技能與撤退）。"""
+        return any(has(items, w) for w in SELECT_WORDS)
+
+    def cast(self, unit):
+        """點選已部署的幹員，按 E 開技能。回傳點到的位置；沒有點到或還沒充好則回傳 None。"""
+        spots = [self.shift, [0, 0], [0, 0.04], [0, -0.05], [0.025, 0], [-0.025, 0], [0, 0.09]]
+        hit = None
+        for dx, dy in spots[:1] if unit.get("at") else spots:  # 放下後鏡頭會移回來，位置可能稍有偏移
+            pos = unit.get("at") or [round(unit["to"][0] + dx, 3), round(unit["to"][1] + dy, 3)]
+            if self.busy():
+                raise UserBusy("玩家正在操作")
+            self.mark = pos
+            self.win.click_at(*pos)
+            self.stop.wait(0.35 if self.delay else 0)
+            if self.selected(self.look()):
+                hit, self.shift = pos, [pos[0] - unit["to"][0], pos[1] - unit["to"][1]]
+                break
+        if not hit:
+            unit["miss"] = unit.get("miss", 0) + 1
+            unit.pop("at", None)
+            unit["next"] = time.time() + 20 * unit["miss"]  # 可能已經退場，少試幾次
+            return None
+        unit.update(at=hit, miss=0)
+        self.win.press(KEYS["E"])
+        self.stop.wait(0.5 if self.delay else 0)
+        if self.selected(self.look()):  # 選單還在，代表技能還沒充好
+            self.win.click_at(0.5, 0.2)  # 取消選取
+            unit["next"] = time.time() + 7
+            return None
+        unit["next"] = time.time() + 15
+        return hit
+
+    def use_skills(self, units, urgent=False):
+        """讓到時間的幹員輪流開技能，守藍門的優先。回傳這次開成功的位置。"""
+        now = time.time()
+        due = [u for u in units if now - u["since"] >= SKILL_WAIT and now >= u.get("next", 0)]
+        due.sort(key=lambda u: (u["zone"] != "door", u.get("next", 0)))
+        done = []
+        for unit in due[:3 if urgent else 1]:
+            self.think("緊急！點選幹員開技能" if urgent else "點選幹員，看技能能不能開")
+            pos = self.cast(unit)
+            if pos:
+                done.append(pos)
+                self.say("開技能（成功）")
+                self.latest = {"kind": "battle", "sig": [], "do": None, "did": "開技能",
+                               "why": "緊急時開技能" if urgent else "技能好了就開"}
+        return done
+
     def wait_battle_end(self, start):
         missing = 0
         while missing < 3:
+            if self.units and not missing and not self.busy():
+                try:
+                    self.use_skills(self.units)
+                except UserBusy:
+                    self.units = []  # 玩家接手了，不再插手
             if not self.win.is_front() and self.busy():
                 self.guard()
                 self.stop.wait(0.5)
@@ -1727,6 +1853,8 @@ class Agent:
             slot, zone = int(plan["slot"]), str(plan["zone"])
             if not 0 <= slot < len(ready):
                 slot = cheap
+            if zone == "skill" and zones:
+                return slot, zone, str(plan.get("reason", ""))
             if emergency or zone not in (*ZONES, "wait") or (zone == "wait" and "door" not in zones):
                 zone = "door"  # 藍門沒人守時不能等
             return slot, zone, str(plan.get("reason", ""))
@@ -1770,7 +1898,8 @@ class Agent:
     def command(self, items, thumb, speed):
         """自己打：暫停思考 → 解除 → 找能放的格子部署；敵人靠近藍門時緊急處理。"""
         use_pause = self.cfg.get("pause_think", True)
-        start, paused, events, deployed = time.time(), 0.0, [], []
+        start, paused, events = time.time(), 0.0, []
+        deployed = self.units  # 中途重新接手時，仍記得場上有誰
         bad, self.battle_score = [], 0
         # 玩家對部署位置的評價，只會讓那一格比較優先或比較後面
         doors_votes = [s for s in self.formulas.of(self.theme).get("spots", []) if same_map(s["map"], thumb)]
@@ -1787,6 +1916,7 @@ class Agent:
         slots, cost, left, life = self.read_battle(items)
         full, missing, still, calm, alarm = life, 0, 0, [], False
         last_frame, sped, empty = None, speed != "1X", []
+        self.no_green = 0
         self.green_seen = False  # 這場看過綠色格子後，沒亮就代表沒拿到幹員
 
         def resume():
@@ -1818,13 +1948,18 @@ class Agent:
                     limit = (20 if alarm else 45) if stopped else 6
                     slot, zone, reason = self.think_deploy(ready, cost, deployed, life, alarm, limit)
                     resume()
-                    if zone != "wait":
+                    if zone == "skill":
+                        for unit in deployed:
+                            unit["next"] = 0
+                        self.use_skills(deployed, True)
+                        alarm = False
+                    elif zone != "wait":
                         done = self.put_down(ready[slot], zone, doors, tiles, deployed, bad, left, reason)
                         if done:
                             at = round(time.time() - start - paused, 2)
                             events += [{"t": max(0.0, at - 1.2), "from": done["from"], "to": done["to"], "dur": 0.3},
                                        {"t": max(0.5, at - 0.6), "from": done["to"], "to": done["aim"], "dur": 0.2}]
-                            deployed.append({"zone": zone, "to": done["to"]})
+                            deployed.append({"zone": zone, "to": done["to"], "since": time.time()})
                             self.latest = {"kind": "battle", "sig": [], "do": None, "map": thumb, "spot": done["to"],
                                            "did": f"部署到{ZONES[zone]}", "why": reason}
                             self.note(items, f"部署到{ZONES[zone]}", reason, "成功")
@@ -1833,6 +1968,11 @@ class Agent:
                         else:
                             empty.append(ready[slot]["x"])  # 這張卡拿不起來或放不下，先換別張
                 resume()
+                # 沒有人可以部署，或情況緊急時，用技能撐住
+                if deployed and not missing and (alarm or not ready or left == 0):
+                    for pos in self.use_skills(deployed, alarm):
+                        events.append({"t": round(time.time() - start - paused, 2), "skill": pos})
+                        alarm = False
                 if not sped and self.cfg.get("fast", True) and len(deployed) >= 3 and not alarm:
                     self.win.press(KEYS["F"])  # 先站穩再加速
                     sped = True
@@ -1877,14 +2017,23 @@ class Agent:
         for _ in range(3):
             picked = {}
 
-            def pick(held):
-                options = self.find_tiles(held)
+            def pick(held, before=None, final=True):
+                options = self.find_tiles(held, before)
+                if not options and not final:
+                    return "wait"  # 地板還沒變綠，再等一下
                 self.keep_shot(held, "hold")
+                w, h = held.size
+                self.show(held, [{"text": "可部署", "x": p[0] * w, "y": p[1] * h, "w": w * 0.05, "h": h * 0.07}
+                                 for p in options], None)
                 if options:
                     self.green_seen = True
-                elif self.green_seen:
-                    return None
-                if not options:  # 看不出綠色格子：用學過的位置，再不行就從藍門附近試起
+                    self.think(f"地板有 {len(options)} 格變綠，挑一格部署到{ZONES[zone]}")
+                else:
+                    self.no_green += 1
+                    self.say("沒看到變綠的地板，先放回去")
+                    # 只有連續幾張卡都看不出綠色，才用學過的位置或藍門附近碰運氣
+                    if self.green_seen or self.no_green < 3:
+                        return None
                     middle = doors.get("blue") or [0.5, 0.45]
                     options = [t["to"] for t in tiles] or [
                         [round(middle[0] + x * 0.065, 3), round(middle[1] + y * 0.11, 3)]

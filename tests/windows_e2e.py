@@ -20,6 +20,8 @@ import fatfish  # noqa: E402
 ctypes.WinDLL("shcore").SetProcessDpiAwareness(2)
 fatfish.DATA.mkdir(parents=True)
 brain.BATTLE_WORD = "DEPLOY"
+brain.SELECT_WORDS = ["RETREAT"]
+brain.SKILL_WAIT = 2
 asked = []
 slow = threading.Event()
 field, plans = tmp / "field", []
@@ -143,7 +145,11 @@ try:
     # 2. 大肥魚重做
     two = tmp / "two"
     game = begin("auto", two)
-    assert pump(lambda: app.state == "idle", 120), app.state
+    assert pump(lambda: "space" in (two.read_text() if two.exists() else ""), 120), "did not get through the game"
+    pump(lambda: False, 12)
+    assert app.state == "running", "stopped by itself"  # 模型說要交還也不能停
+    app.finish("test")
+    pump(lambda: False, 2)
     assert "space" in two.read_text(), two.read_text()
     assert any(a["feedback"] for a in asked), "no feedback after a dead click"
     print("log", plain(app.logbox.get("1.0", "end")))
@@ -229,7 +235,8 @@ try:
     assert fatfish.CONFIG_FILE.exists()
     # 5. 陌生的戰場：先暫停思考，再自己找綠色格子部署，方向朝紅門
     game = begin("auto", field, "fake_battle.py")
-    assert pump(lambda: field.exists() and field.read_text().count("aim") == 2, 90), \
+    assert pump(lambda: field.exists() and field.read_text().count("aim") == 2
+                and "skill" in field.read_text(), 120), \
         field.read_text() if field.exists() else "nothing happened"
     pump(lambda: False, 8)
     app.finish("test")

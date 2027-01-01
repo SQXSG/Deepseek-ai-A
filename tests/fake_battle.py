@@ -10,7 +10,7 @@ root.geometry("900x600+80+80")
 c = tk.Canvas(root, width=900, height=600, bg="#55585c", highlightthickness=0)
 c.pack()
 TILES = [(230, 250), (320, 200), (460, 330)]
-state = {"paused": False, "held": None, "spot": None, "left": 2, "x": 690, "used": [], "over": False}
+state = {"paused": False, "held": None, "spot": None, "left": 2, "x": 690, "used": [], "over": False, "picked": None, "casts": 0}
 cards = {700: "12", 800: "15"}
 
 
@@ -36,7 +36,9 @@ def draw():
     if state["held"]:
         for x, y in TILES:
             if (x, y) not in state["used"]:
-                c.create_rectangle(x - 26, y - 26, x + 26, y + 26, fill="#30c050", outline="")
+                c.create_rectangle(x - 26, y - 26, x + 26, y + 26, fill="#5f8f68", outline="")  # 半透明綠疊在灰色地板上
+    if state["picked"]:
+        c.create_text(450, 130, text="RETREAT", font=("Arial", 26, "bold"), fill="white")
     for x, y in state["used"]:
         c.create_rectangle(x - 20, y - 20, x + 20, y + 20, fill="#c8b060", outline="")
 
@@ -55,6 +57,8 @@ def press(e):
         return
     state["held"] = None if state["paused"] else next(
         (x for x in cards if abs(x - e.x) < 45 and e.y > 470), None)
+    # 點選已部署的幹員才會出現技能與撤退
+    state["picked"] = next((t for t in state["used"] if abs(t[0] - e.x) < 24 and abs(t[1] - e.y) < 24), None)
 
 
 def release(e):
@@ -64,8 +68,6 @@ def release(e):
         state["used"].append(state["spot"])
         state["left"] -= 1
         state["spot"] = None
-        if not state["left"]:
-            root.after(2500, lambda: (state.update(over=True), draw()))
     elif state["held"]:
         hit = next((t for t in TILES if abs(t[0] - e.x) < 26 and abs(t[1] - e.y) < 26
                     and t not in state["used"]), None)
@@ -77,6 +79,15 @@ def release(e):
     draw()
 
 
+def skill(e):
+    if state["picked"]:
+        note("skill")
+        state["picked"] = None
+        state["casts"] += 1
+        if state["casts"] == 2:
+            root.after(2500, lambda: (state.update(over=True), draw()))
+
+
 def space(e):
     state["paused"] = not state["paused"]
     note("pause" if state["paused"] else "resume")
@@ -85,6 +96,7 @@ def space(e):
 c.bind("<ButtonPress-1>", press)
 c.bind("<ButtonRelease-1>", release)
 root.bind("<space>", space)
+root.bind("e", skill)
 root.after(300, lambda: (root.lift(), root.focus_force()))
 root.after(180000, root.destroy)
 tick()

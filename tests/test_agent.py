@@ -66,6 +66,7 @@ def agent(win, replies, mode="auto", formulas=None, stop=None, rescue=0, **kw):
                    "back": lambda im: None, "ready": lambda im: False, **kw})
     a.asked = asked
     a.rescue_limit = rescue
+    a.tireless = False  # 預設遇到困難就回報，方便檢查；持續思考另外測
     return a
 
 
@@ -315,7 +316,7 @@ def battle(ask, walls=(), **kw):
     w = Field(None, None, 0)
     w.walls, w.end = list(walls), 0
     f = b.Formulas()
-    a = agent(w, [], formulas=f, doors=lambda im: DOORS, tiles=lambda im: GREEN, motion=lambda *x: 0, **kw)
+    a = agent(w, [], formulas=f, doors=lambda im: dict(DOORS), tiles=lambda im, before=None: GREEN, motion=lambda *x: 0, **kw)
     a.moving, a.thumb = lambda x, y: not w.paused, lambda im: b.base64.b64encode(bytes(2304)).decode()
     a.ask, a.said = ask, []
     a.say = a.said.append
@@ -369,7 +370,7 @@ class Blind(Field):
 w, a, f = battle(lambda *x: {"reason": "r", "slot": 0, "zone": "door"})
 w = Blind(None, None, 0)
 w.walls, w.end, a.win = [], 0, w
-a.find_tiles = lambda im: [] if w.bare else GREEN
+a.find_tiles = lambda im, before=None: [] if w.bare else GREEN
 a.moving = lambda x, y: not w.paused
 a.fight(a.look())
 tries = [d for d in w.did if isinstance(d, float)]
@@ -790,6 +791,125 @@ try:
     raise AssertionError("no limit")
 except b.TooSlow:
     pass
+
+# 持續思考：遇到困難不會自己停，只有玩家停止或時間到才停
+for trouble in ("quiet", "confused", "payment", "error"):
+    halt = threading.Event()
+    n = {"asks": 0}
+
+    def stubborn(model, system, user, schema, live=None):
+        n["asks"] += 1
+        if n["asks"] > 60:
+            halt.set()
+        if trouble == "error" and n["asks"] % 7 == 3:
+            raise RuntimeError("boom")
+        return {"reason": "r", "action": "handback" if trouble == "confused" else "click", "target": "0"}
+    after_pay = lambda n_, d: ("pay" if trouble == "payment" and d == "選項甲" else "q")
+    w = Win({"q": Q["q"], "pay": [it("充值")]}, after_pay, "q")
+    a = agent(w, [], stop=halt, rescue=8)
+    a.ask, a.tireless = stubborn, True
+    assert a.run() == "玩家停止" and n["asks"] > 60, (trouble, n)
+    if trouble == "payment":
+        assert 0x1B in w.did and "充值" not in w.did  # 只關掉，不點付款畫面
+assert "handback" not in b.SYSTEM and "handback" not in str(b.ACTION_SCHEMA)
+a = agent(Win(Q, lambda n, d: n, "q"), __import__("itertools").repeat(("click", "0")), rescue=8)
+a.tireless, a.deadline = True, time.time() + 0.3
+a.delay = 0
+assert "最高思考時間" in a.run()
+# V 是放棄行動，不讓模型按
+a = agent(Win(Q, lambda n, d: n, "q"), [("key", "V")] * 14)
+a.run()
+assert 0x56 not in a.win.did
+
+
+# 開技能：點選幹員 → 出現撤退與技能 → 按 E；還沒充好就取消選取，晚點再試
+class Stage(Win):
+    menu, charged = False, True
+
+    def capture(self):
+        return Img([it("剩餘可放置角色0", 900, 850)] + ([it("撤退", 400, 300), it("攻擊", 50, 400)] if self.menu else []))
+
+    def click_at(self, x, y):
+        self.did.append((x, y))
+        self.menu = abs(x - .3) < .01 and abs(y - .54) < .01
+
+    def press(self, vk):
+        self.did.append(vk)
+        if vk == 0x45 and self.charged:
+            self.menu = False
+
+
+b.SKILL_WAIT = 0
+w = Stage(None, None, 0)
+a = agent(w, [])
+unit = {"zone": "door", "to": [.3, .5], "since": 0}  # 鏡頭移回後，實際位置在下方一點
+assert a.use_skills([unit]) == [[.3, .54]] and w.did == [(.3, .5), (.3, .5), (.3, .54), 0x45], w.did
+assert a.use_skills([unit]) == []  # 剛開過，不會一直點
+w.did, w.charged, unit["next"] = [], False, 0
+assert a.use_skills([unit], True) == [] and w.did == [(.3, .54), 0x45, (.5, .2)], w.did  # 直接點對位置；沒充好就取消
+w.did, a.shift = [], [0, 0]
+ghost = {"zone": "rear", "to": [.8, .2], "since": 0}
+assert a.use_skills([ghost]) == [] and ghost["next"] > time.time() + 15 and 0x45 not in w.did  # 點不到人就不按 E
+
+
+# 整場戰鬥：部署完之後會開技能，並記進公式
+class Whole(Field):
+    menu = False
+
+    def capture(self):
+        im = super().capture()
+        if self.menu:
+            im.items.append(it("撤退", 400, 300))
+        return im
+
+    def click_at(self, x, y):
+        self.did.append(("tap", x, y))
+        self.menu = True
+
+    def press(self, vk):
+        super().press(vk)
+        if vk == 0x45:
+            self.menu = False
+
+
+f = b.Formulas()
+w = Whole(None, None, 0)
+w.walls, w.end = [], 0
+a = agent(w, [], formulas=f, doors=lambda im: dict(DOORS), tiles=lambda im, before=None: GREEN, motion=lambda *x: 0)
+a.moving, a.thumb = lambda x, y: not w.paused, lambda im: blank
+a.ask = lambda *x: {"reason": "r", "slot": 0, "zone": "door"}
+a.fight(a.look())
+assert 0x45 in w.did, w.did
+saved = f.of(T1)["battles"][0]["events"]
+assert any("skill" in e for e in saved), saved
+b.SKILL_WAIT = 8.0
+
+# 可部署的地板：半透明綠色、草地地圖、還沒變綠時會等
+ground = P.new("RGB", (1920, 1080), (120, 118, 112))
+g1 = ground.copy()
+d = ImageDraw.Draw(g1)
+d.rectangle((500, 450, 610, 560), fill=(104, 136, 108))  # 很淡的綠
+d.rectangle((900, 300, 1010, 410), fill=(104, 136, 108))
+assert len(vision.green_tiles(g1, ground)) == 2, vision.green_tiles(g1, ground)
+assert vision.green_tiles(ground, ground) == []
+grass = P.new("RGB", (1920, 1080), (80, 125, 70))
+g2 = grass.copy()
+ImageDraw.Draw(g2).rectangle((500, 450, 610, 560), fill=(60, 200, 80))
+assert len(vision.green_tiles(g2, grass)) == 1 and vision.green_tiles(grass, grass) == []
+
+
+class Late2(Field):
+    def deploy(self, card, pick):
+        self.tries = [pick(self.capture(), None, False), pick(self.capture(), None, True)]
+
+
+w = Late2(None, None, 0)
+w.walls, w.end, seen = [], 0, iter([[], GREEN])
+a = agent(w, [], doors=lambda im: dict(DOORS), tiles=lambda im, before=None: next(seen))
+a.look()
+a.green_seen, a.no_green = False, 0
+a.put_down({"x": .5}, "door", dict(DOORS), [], [], [], None, "")
+assert w.tries[0] == "wait" and w.tries[1][0] == [.25, .5], w.tries
 
 # 玩家操作時待機，停手後才接手；待機時可以學習
 hands = [True] * 6

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import checks
 import update
-from brain import KEYS, MODES, THEMES, Agent, Formulas, Handback, Plays, UserBusy, ask_ollama
+from brain import KEYS, MODES, THEMES, Agent, Finished, Formulas, Handback, Plays, UserBusy, ask_ollama
 from version import VERSION
 from vision import Reader, preview
 
@@ -36,11 +36,14 @@ DEFAULTS = {
     "battle_self": True,  # 沒學過的地圖自己打；關閉則請玩家示範
     "fast": True,  # 作戰時用 F 切換 2 倍速
     "idle_mode": "wait",  # 玩家操作時：wait 等待，learn 順便學習
+    "max_minutes": 180,  # 最高思考時間
     "like": "K",  # 正讚
     "dislike": "L",  # 倒讚
     "see": False,  # 顯示 DeepSeek 看到的畫面
     "overlay_pos": [0.5, 0.13],  # 提示框位置：中心 x、上緣 y（相對於遊戲視窗）
 }
+TIMES = {"10 分鐘": 10, "20 分鐘": 20, "30 分鐘": 30, "45 分鐘": 45, "1 小時": 60, "1 小時 30 分鐘": 90,
+         "2 小時": 120, "3 小時": 180, "4 小時": 240, "5 小時": 300, "6 小時": 360}
 HOTKEYS = {c: ord(c) for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" if c not in KEYS}
 HOTKEYS.update({f"F{i}": 0x6F + i for i in range(1, 13)})
 
@@ -145,7 +148,7 @@ class GameWindow:
 
     def check(self):
         if self.halt and self.halt.is_set():
-            raise Handback("玩家停止")
+            raise Finished("玩家停止")
         if not self.hwnd or not self.is_front():
             if self.user and self.user.busy():
                 raise UserBusy("玩家正在操作")
@@ -243,7 +246,7 @@ class GameWindow:
     def deploy(self, card, pick):
         """拿起幹員不放，截圖找能部署的格子，再放下並決定方向。
 
-        pick(截圖) 回傳 (格子, 方向終點)，或 None 表示放回去。"""
+        pick(截圖, 拿起前的截圖, 是否最後一次) 回傳 (格子, 方向終點)、"wait" 再等一下，或 None 放回去。"""
         self.check()
         _, _, width, height = self.rect()
         p, down, up = self.w.POINT(), 0x0002, 0x0004
@@ -258,12 +261,19 @@ class GameWindow:
                 time.sleep(0.015)
         self.let_through(True)
         try:
+            before = self.capture()
             self.glide(*self.point(card[0] * width, card[1] * height))
             self.u.mouse_event(down, 0, 0, 0, 0)
             try:
-                move([card[0], 0.74], 0.15)
-                time.sleep(0.3)  # 等格子亮起來
-                spot = pick(self.capture())
+                # 要真的拖進地圖，地板才會變綠
+                move([card[0], 0.74], 0.12)
+                move([card[0] * 0.5 + 0.25, 0.52], 0.15)
+                for left in (3, 2, 1, 0):
+                    time.sleep(0.25)
+                    self.check()
+                    spot = pick(self.capture(), before, left == 0)
+                    if spot != "wait":
+                        break
                 move(spot[0] if spot else card, 0.2)
                 time.sleep(0.08)
             finally:
@@ -417,7 +427,7 @@ class App:
         tk.Button(buttons, text="一鍵刪除", bg="#d93025", fg="white",
                   command=self.ask_delete).pack(side="left")
         about = tk.Frame(box)
-        about.grid(row=12, column=0, columnspan=2, sticky="we", pady=(6, 0))
+        about.grid(row=13, column=0, columnspan=2, sticky="we", pady=(6, 0))
         tk.Label(about, text=f"版本 {VERSION}").pack(side="left")
         self.update_button = tk.Button(about, text="更新版本", command=self.ask_update)
         self.update_button.pack(side="right")
@@ -429,6 +439,13 @@ class App:
         for name, var in (("自主學習評價：正讚", self.like), ("倒讚", self.dislike)):
             tk.Label(votes, text=name).pack(side="left")
             tk.OptionMenu(votes, var, *HOTKEYS, command=lambda _: self.save_settings()).pack(side="left")
+        limits = tk.Frame(box)
+        limits.grid(row=11, column=0, columnspan=2, sticky="w")
+        tk.Label(limits, text="大肥魚最高思考時間").pack(side="left")
+        names = {v: k for k, v in TIMES.items()}
+        self.limit = tk.StringVar(value=names.get(self.cfg["max_minutes"], "3 小時"))
+        tk.OptionMenu(limits, self.limit, *TIMES, command=lambda _: self.save_settings()).pack(side="left")
+        tk.Label(limits, text="時間到、或你按停止才會停").pack(side="left", padx=6)
         self.see = tk.BooleanVar(value=self.cfg["see"])
         tk.Checkbutton(votes, text="顯示 DeepSeek 看到的畫面", variable=self.see,
                        command=self.toggle_see).pack(side="left", padx=(12, 0))
@@ -449,7 +466,7 @@ class App:
         tk.Checkbutton(fights, text="2 倍速（F）", variable=self.fast,
                        command=self.save_settings).pack(side="left")
         self.logbox = tk.Text(box, width=54, height=7, state="disabled")
-        self.logbox.grid(row=11, column=0, columnspan=2)
+        self.logbox.grid(row=12, column=0, columnspan=2)
         self.show_learned()
         self.make_overlay()
         self.idle_text()
@@ -756,7 +773,7 @@ class App:
                 var.set(self.cfg[name])
             self.write("快捷鍵、正讚、倒讚不能用同一個鍵")
             return
-        self.cfg.update(like=keys[1], dislike=keys[2], theme=self.theme.get(), mode=self.mode.get(), hotkey=self.hotkey.get(),
+        self.cfg.update(max_minutes=TIMES.get(self.limit.get(), 180), like=keys[1], dislike=keys[2], theme=self.theme.get(), mode=self.mode.get(), hotkey=self.hotkey.get(),
                         pause_think=bool(self.pause_think.get()),
                         battle_self=bool(self.battle_self.get()), fast=bool(self.fast.get()),
                         idle_mode=self.idle_mode.get(),

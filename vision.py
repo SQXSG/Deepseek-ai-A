@@ -123,26 +123,41 @@ def find_doors(image):
     return out
 
 
-def green_tiles(image, limit=24):
-    """拿起幹員時，遊戲會把能部署的格子標成綠色。回傳各格中心的比例座標。"""
+def green_tiles(image, before=None, limit=24):
+    """拿起幹員時，遊戲會把能部署的地板變成綠色。回傳各格中心的比例座標。
+
+    before 是拿起之前的截圖，用來排除地圖上本來就綠的草地。顏色條件由嚴到寬試三次。"""
     import cv2
     import numpy as np
-    rgb = np.asarray(image.convert("RGB")).astype("int16")
-    height, width = rgb.shape[:2]
-    red, green, blue = rgb[..., 0], rgb[..., 1], rgb[..., 2]
-    mask = ((green > 90) & (green - red > 28) & (green - blue > 18)).astype("uint8")
-    mask[:int(height * 0.12)] = 0
-    mask[int(height * 0.78):] = 0
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((5, 5), "uint8"))
-    depth = cv2.distanceTransform(mask, cv2.DIST_L2, 5)
-    out, gap = [], int(width * 0.045)
-    while len(out) < limit:
-        _, best, _, (x, y) = cv2.minMaxLoc(depth)
-        if best < width * 0.011:
-            break
-        out.append([round(x / width, 3), round(y / height, 3)])
-        cv2.circle(depth, (x, y), gap, 0, -1)
-    return out
+
+    def greenness(im):
+        rgb = np.asarray(im.convert("RGB")).astype("int16")
+        return rgb[..., 1] - np.maximum(rgb[..., 0], rgb[..., 2]), rgb[..., 1]
+    green, light = greenness(image)
+    height, width = green.shape
+    gain = green
+    if before is not None and before.size == image.size:
+        old = greenness(before)[0].clip(0, 255).astype("uint8")
+        # 拿起幹員時鏡頭會稍微移動，所以和附近原本最綠的地方比較
+        gain = green - cv2.dilate(old, np.ones((25, 25), "uint8")).astype("int16")
+    for need in (24, 14, 8):
+        mask = ((green > need) & (gain > need * 0.6) & (light > 60)).astype("uint8")
+        mask[:int(height * 0.12)] = 0
+        mask[int(height * 0.78):] = 0
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((5, 5), "uint8"))
+        if mask.mean() > 0.6:
+            continue  # 整片都綠，不是格子
+        depth = cv2.distanceTransform(mask, cv2.DIST_L2, 5)
+        out, apart = [], int(width * 0.045)
+        while len(out) < limit:
+            _, best, _, (x, y) = cv2.minMaxLoc(depth)
+            if best < width * 0.011:
+                break
+            out.append([round(x / width, 3), round(y / height, 3)])
+            cv2.circle(depth, (x, y), apart, 0, -1)
+        if out:
+            return out
+    return []
 
 
 def motion_near(a, b, spot):
