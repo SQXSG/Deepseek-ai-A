@@ -171,6 +171,7 @@ try:
     app.see.set(True)
     app.toggle_see()
     assert pump(lambda: app.agent and app.agent.latest and app.view.winfo_ismapped(), 30), "no preview picture"
+    assert pump(player.attach, 10)
     app.user.last = 0
     for key in ("L", "K"):
         player.press(ord(key))  # K 在 2 秒內，不算
