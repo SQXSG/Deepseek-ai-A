@@ -248,6 +248,36 @@ class Relief:
     ctx = None    # 縮短後的記憶長度
     layers = None  # 放在顯示卡的層數；None 由 Ollama 決定
     fails = 0
+    missing = 0  # 連續幾次找不到 llama-server
+
+
+class Load:
+    """「自動」：看 DeepSeek 還有沒有餘力，決定看幾次畫面、給多少資料。"""
+    auto = False
+    thinking = False
+    speed = None  # 最近一次想了幾秒
+    free = staticmethod(lambda: None)  # 系統還能分配幾 GB；不知道時回傳 None
+
+    @classmethod
+    def level(cls):
+        """0 吃緊、1 普通、2 有餘力。"""
+        free = cls.free()
+        if Relief.fails or Relief.ctx or Relief.layers is not None or (free is not None and free < 3) or (
+                cls.speed or 0) > 45:
+            return 0
+        return 2 if cls.speed is not None and cls.speed < 15 and (free is None or free > 6) else 1
+
+    @classmethod
+    def fps(cls):
+        level = cls.level()
+        if cls.thinking:  # 想的時候把電腦讓給 DeepSeek，只留意畫面有沒有變
+            return 1 if level == 0 else 2
+        return (2, 4, 5)[level]
+
+    @classmethod
+    def share(cls):
+        """補充資料可以用掉多少空間。必要的資料一定會給。"""
+        return (0.45, 0.7, 1.0)[cls.level()] if cls.auto else 1.0
 
 
 def real_ctx(ctx):
@@ -257,6 +287,8 @@ def real_ctx(ctx):
 def explain(code, message):
     """把 Ollama 的錯誤說成看得懂的原因。"""
     low = message.lower()
+    if "binary not found" in low:
+        return f"Ollama 安裝不完整，缺少 llama-server.exe，請重新安裝 Ollama（{code}：{message[:80]}）"
     if "system memory" in low or "requires more" in low:
         why = "電腦記憶體（RAM）不足，模型載入不了"
     elif "cuda" in low or "vram" in low or "gpu" in low:
@@ -287,6 +319,13 @@ def unload(model):
 
 def ease(model, message):
     """第一次失敗先重試；再失敗就卸載模型並減輕負擔。回傳做了什麼。"""
+    if "binary not found" in message.lower():  # 和記憶體無關，減輕負擔沒有用；可能正在更新，先等幾次
+        Relief.missing += 1
+        if Relief.missing >= 5:
+            Relief.missing = 0
+            raise Finished("Ollama 缺少 llama-server.exe，DeepSeek 無法啟動。請到 ollama.com/download 重新安裝，"
+                           "直接安裝就好，不要先解除安裝")
+        return "可能正在更新，稍等後重試"
     Relief.fails += 1
     if Relief.fails % 2:
         return "稍等後重試"
@@ -302,7 +341,21 @@ def ease(model, message):
 
 
 def ask_ollama(model, system, user, schema, on_text=None, cancel=None, ctx=4096):
-    """詢問本機模型。cancel 被設定時立刻中斷，不等模型說完。"""
+    """詢問本機模型，並記下花了多久。"""
+    began, Load.thinking = time.time(), True
+    try:
+        answer = _ask(model, system, user, schema, on_text, cancel, ctx)
+        Load.speed = time.time() - began
+        return answer
+    except TooSlow:
+        Load.speed = time.time() - began
+        raise
+    finally:
+        Load.thinking = False
+
+
+def _ask(model, system, user, schema, on_text, cancel, ctx):
+    """cancel 被設定時立刻中斷，不等模型說完。"""
     body = {"model": model, "stream": True, "think": False, "format": schema,
             # 作戰時限制長度，避免想太久；模型留在記憶體 30 分鐘，不必重新載入
             "options": {"temperature": 0.1, "num_ctx": real_ctx(ctx),
@@ -350,7 +403,7 @@ def ask_ollama(model, system, user, schema, on_text=None, cancel=None, ctx=4096)
                 part = json.loads(value)
                 if "error" in part:
                     raise ModelTrouble(f"{explain(500, str(part['error']))}。{ease(model, str(part['error']))}")
-                Relief.fails = 0
+                Relief.fails = Relief.missing = 0
                 text += part.get("message", {}).get("content", "")
                 if on_text:
                     on_text(partial_reason(text))
@@ -845,6 +898,10 @@ class Agent:
     def ctx(self):
         return real_ctx(self.full_ctx)
 
+    def room(self, system):
+        """題目可以用多少空間。設為自動時，DeepSeek 沒有餘力就少給補充資料。"""
+        return int((self.ctx - 700 - tokens(system)) * Load.share())
+
     def check_time(self):
         """玩家設定的最高思考時間。戰鬥中不檢查，打完那場才停。"""
         if self.deadline and time.time() > self.deadline:
@@ -858,7 +915,7 @@ class Agent:
         self.stuck = self.rescues = self.asked_here = self.quiet = self.spins = 0
         self.go_back = "（5" not in reason and "Ollama" not in reason  # 模型的問題和畫面無關，不必返回
         rest = min(2 * self.trouble, 20) if self.delay else 0
-        if self.trouble == 6 and not self.go_back:
+        if self.trouble == 6 and not self.go_back and "llama-server" not in reason:
             self.say("模型一直載入失敗。建議關掉其他程式，或把模型改成 deepseek-r1:8b")
         if reason.startswith("畫面出現"):
             self.think("這是付款相關的畫面，我不會點，先關掉它")
@@ -1068,7 +1125,7 @@ class Agent:
         prompt = fit({"map": self.map_info, "team": rows, "all_members": [m["name"] for m in team],
                       "note": self.cfg.get("goal", "")[:100],
                       "player_votes": self.formulas.advice(self.theme, "ui", self.sig, 3)},
-                     self.ctx - 700 - tokens(PREP_SYSTEM), ("player_votes", "all_members"))
+                     self.room(PREP_SYSTEM), ("player_votes", "all_members"))
         self.think("看隊伍的技能適不適合這張地圖，思考中…")
 
         def live(text):
@@ -1873,7 +1930,7 @@ class Agent:
         user = fit({"theme": self.theme, "mode": MODES[self.mode][0], "score_means": meaning,
                            "facts": TIPS.get(self.theme, ""), "table": self.plays.table(self.theme, self.mode),
                            "recent": d["recent"], "old_method": d["method"]},
-                   self.ctx - 700 - tokens(system), ("recent", "table", "old_method"))
+                   self.room(system), ("recent", "table", "old_method"))
         try:
             reply = self.ask(self.cfg["model"], system, user, METHOD_SCHEMA, lambda _: self.guard())
             d["method"] = str(reply["method"]).strip()[:600] or d["method"]
@@ -1941,7 +1998,7 @@ class Agent:
             "recent": [{k: e[k] for k in ("did", "result")} for e in self.log[-5:]],  # 題目越短想得越快
             **view,
             "clickable": {str(i): label(it) for i, it in enumerate(choices)},
-        }, self.ctx - 700 - tokens(SYSTEM), ("tried", "lessons", "method", "notes", "recent", "player_votes", "facts"))
+        }, self.room(SYSTEM), ("tried", "lessons", "method", "notes", "recent", "player_votes", "facts"))
         prefix = "剛才那裡沒反應，換個地方。" if self.feedback else ""
         self.think(prefix + "思考中…")
 
@@ -2406,7 +2463,7 @@ class Agent:
                   "只根據紀錄，不可編造；合併重複內容，刪除被推翻的經驗，最多 12 條，每條 40 字以內，用繁體中文。")
         log = [{**e, "screen": e["screen"][:8]} if isinstance(e, dict) else e for e in self.log[-30:]]
         user = fit({"theme": self.theme, "mode": MODES[self.mode][0], "lessons": self.lessons, "log": log},
-                   self.ctx - 700 - tokens(system), ("log", "lessons"))
+                   self.room(system), ("log", "lessons"))
         found = self.ask(self.cfg["model"], system, user, LESSON_SCHEMA)["lessons"]
         found = [str(x).strip()[:200] for x in found if str(x).strip()][:20]
         return found or self.lessons

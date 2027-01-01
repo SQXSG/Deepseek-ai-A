@@ -112,6 +112,16 @@ player = fatfish.GameWindow(fatfish.DEFAULTS["window_titles"])
 code = 1
 try:
     assert pump(lambda: app.checks.get("ollama") and app.checks["model"], 30), app.checks
+    # Ollama 安裝不完整：亮紅燈並提供修復；看畫面預設為自動
+    good = dict(app.checks)
+    app.show_checks({**good, "ollama": "broken"})
+    light, text, button = app.rows["ollama"]
+    assert (text["text"], button["text"], button["state"]) == ("安裝不完整", "修復", "normal"), text["text"]
+    app.show_checks(good)
+    assert (text["text"], button["text"]) == ("已啟動", "啟動")
+    assert app.cfg["fps"] == 0 and app.fps.get().startswith("自動")
+    assert fatfish.checks.memory_left() > 0
+    print("CHECKS OK", round(fatfish.checks.memory_left(), 1), "GB")
     # 0. 招募卡片的等級：模擬黃圈裡的數字
     from PIL import Image, ImageDraw, ImageFont
     import vision

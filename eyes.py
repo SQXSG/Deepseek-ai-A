@@ -41,7 +41,8 @@ class Eyes:
     FULL_EVERY = 12.0
 
     def __init__(self, read, fps=5):
-        self.read, self.fps = read, max(1, fps)
+        """fps 是每秒次數，或會回傳次數的函式（自動）。"""
+        self.read, self.fps = read, fps if callable(fps) else lambda: fps
         self.base, self.items, self.full_at = None, [], 0.0
         self.frame, self.frame_at, self.stats = None, 0.0, {"full": 0, "part": 0, "same": 0}
         self.lock = threading.Lock()
@@ -115,4 +116,4 @@ class Eyes:
                 on_frame(image)
             except Exception:  # 視窗切走或縮小，下一次再看
                 pass
-            stop.wait(max(0.01, 1 / self.fps - (time.time() - began)))
+            stop.wait(max(0.01, 1 / max(1, self.fps()) - (time.time() - began)))

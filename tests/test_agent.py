@@ -1173,6 +1173,68 @@ assert attempt() == {"reason": "好"} and "think" not in hits[-1][1]
 assert agent(Win(Q, None, "q"), []).ctx == 3072  # 題目也跟著縮短
 b.Relief.ctx = b.Relief.layers = None
 b.Relief.fails = 0
+# 缺少 llama-server.exe：說明是安裝問題，不縮短記憶；等幾次仍缺少才停下
+gone = (500, b.json.dumps({"error": "error starting llama-server: llama-server binary not found (checked: C:/x)"}))
+Sick.plan = [gone] * 5
+for _ in range(4):
+    text = attempt()
+    assert "安裝不完整" in text and "重新安裝" in text, text
+assert b.Relief.ctx is None and b.Relief.fails == 0
+try:
+    attempt()
+    assert False
+except b.Finished as e:
+    assert "llama-server.exe" in str(e)
+import pathlib
+import tempfile
+import checks
+home = pathlib.Path(tempfile.mkdtemp())
+version = ['{"version":"0.40.25"}']
+
+
+class Ver(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(version[0].encode())
+
+    def log_message(self, *args):
+        pass
+
+
+ver = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Ver)
+threading.Thread(target=ver.serve_forever, daemon=True).start()
+old_url, checks.TAGS_URL = checks.TAGS_URL, f"http://127.0.0.1:{ver.server_address[1]}/api/tags"
+assert not checks.runner_missing(home)  # 沒裝在這裡，不亂報
+(home / "ollama.exe").touch()
+assert checks.runner_missing(home)
+version[0] = '{"version":"0.12.3"}'
+assert not checks.runner_missing(home)  # 舊版本來就沒有這個檔案
+version[0] = '{"version":"0.40.25"}'
+(home / "lib/ollama").mkdir(parents=True)
+(home / "lib/ollama/llama-server.exe").touch()
+assert not checks.runner_missing(home)
+checks.TAGS_URL = old_url
+
+# 自動：有餘力才多看、多給資料；想的時候少看
+L = b.Load
+L.auto, L.speed, L.free = True, None, staticmethod(lambda: 10)
+assert (L.level(), L.fps(), L.share()) == (1, 4, .7)
+L.speed = 5
+assert (L.level(), L.fps(), L.share()) == (2, 5, 1.0)
+L.thinking = True
+assert L.fps() == 2
+L.thinking = False
+L.free = staticmethod(lambda: 1)
+assert (L.level(), L.fps(), L.share()) == (0, 2, .45)
+a = agent(Win(Q, None, "q"), [])
+less = a.room("x")
+L.auto = False
+assert less < a.room("x") and L.share() == 1.0
+L.speed, L.free = None, staticmethod(lambda: None)
+Sick.plan = [fine]
+assert attempt() == {"reason": "好"} and L.speed is not None and not L.thinking
+L.speed = None
 # 模型出錯時會繼續嘗試，不會停下，也不會亂按返回
 halt, bad = threading.Event(), {"n": 0}
 

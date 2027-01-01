@@ -13,7 +13,7 @@ from pathlib import Path
 import cache
 import checks
 import update
-from brain import KEYS, MODES, THEMES, Agent, Finished, Formulas, Handback, Plays, UserBusy, ask_ollama
+from brain import KEYS, MODES, THEMES, Agent, Finished, Formulas, Handback, Load, Plays, UserBusy, ask_ollama
 from eyes import Eyes
 from version import VERSION
 from vision import Reader, find_icons, preview
@@ -39,7 +39,7 @@ DEFAULTS = {
     "fast": True,  # 作戰時用 F 切換 2 倍速
     "idle_mode": "wait",  # 玩家操作時：wait 等待，learn 順便學習
     "num_ctx": 4096,  # 記憶長度
-    "fps": 5,  # 背景每秒看幾次畫面
+    "fps": 0,  # 背景每秒看幾次畫面；0 是自動
     "auto_clean": True,  # 自動清除暫存
     "max_minutes": 180,  # 最高思考時間
     "like": "K",  # 正讚
@@ -50,7 +50,7 @@ DEFAULTS = {
 TIMES = {"10 分鐘": 10, "20 分鐘": 20, "30 分鐘": 30, "45 分鐘": 45, "1 小時": 60, "1 小時 30 分鐘": 90,
          "2 小時": 120, "3 小時": 180, "4 小時": 240, "5 小時": 300, "6 小時": 360}
 MEMORY = {"2048（最省，容易忘）": 2048, "4096（預設）": 4096, "8192": 8192, "16384（最占記憶體）": 16384}
-FPS = {"2 次": 2, "5 次（預設）": 5, "10 次": 10}
+FPS = {"自動（預設）": 0, "2 次": 2, "5 次": 5, "10 次": 10}
 HOTKEYS = {c: ord(c) for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" if c not in KEYS}
 HOTKEYS.update({f"F{i}": 0x6F + i for i in range(1, 13)})
 
@@ -375,6 +375,8 @@ class App:
         import tkinter as tk
         self.tk = tk
         self.cfg = {**DEFAULTS, **load(CONFIG_FILE, {})}
+        if not self.cfg.get("auto_sight"):  # 1.7.2 起預設為自動，舊設定改一次
+            self.cfg.update(auto_sight=True, fps=0)
         for name in ("hotkey", "like", "dislike"):
             if self.cfg[name] not in HOTKEYS:
                 self.cfg[name] = DEFAULTS[name]
@@ -468,7 +470,7 @@ class App:
         sights = tk.Frame(box)
         sights.grid(row=12, column=0, columnspan=2, sticky="w")
         self.memory = tk.StringVar(value={v: k for k, v in MEMORY.items()}.get(self.cfg["num_ctx"], "4096（預設）"))
-        self.fps = tk.StringVar(value={v: k for k, v in FPS.items()}.get(self.cfg["fps"], "5 次（預設）"))
+        self.fps = tk.StringVar(value={v: k for k, v in FPS.items()}.get(self.cfg["fps"], "自動（預設）"))
         for name, var, options in (("記憶長度", self.memory, MEMORY), ("每秒看畫面", self.fps, FPS)):
             tk.Label(sights, text=name).pack(side="left")
             tk.OptionMenu(sights, var, *options, command=lambda _: self.save_settings()).pack(side="left", padx=(0, 8))
@@ -513,7 +515,7 @@ class App:
         self.hint.grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 8))
         self.rows, self.checks = {}, {}
         rows = [("game", "明日方舟", "啟動", self.start_game),
-                ("ollama", "Ollama", "啟動", lambda: self.write(checks.start_ollama())),
+                ("ollama", "Ollama", "啟動", self.fix_ollama),
                 ("model", "DeepSeek 模型", "下載", self.get_model),
                 ("rights", "操作權限", "修正", self.restart_as_admin)]
         for i, (key, name, action, command) in enumerate(rows, 1):
@@ -536,7 +538,10 @@ class App:
             try:
                 hwnd = self.win.find()
                 models = checks.ollama_models()
-                state = {"game": bool(hwnd), "ollama": models is not None,
+                ollama = models is not None
+                if ollama and checks.runner_missing():
+                    ollama = "broken"
+                state = {"game": bool(hwnd), "ollama": ollama,
                          "model": checks.has_model(models, self.cfg["model"]),
                          "rights": self.win.can_control(hwnd) if hwnd else None}
                 self.messages.append(("checks", state, 0))
@@ -553,14 +558,21 @@ class App:
             ok = state[key]
             if key == "model" and not state["ollama"]:
                 ok = None
+            broken = ok == "broken"
+            if key == "ollama":
+                button.config(text="修復" if broken else "啟動")
+            if broken:
+                ok = False
             light.config(fg={True: "#1a9b50", False: "#d93025", None: "#9aa3b5"}[ok])
             text.config(text={True: words[key][0], False: words[key][1],
-                              None: "等待上方項目啟動"}[ok])
+                              None: "等待上方項目啟動"}[ok] if not broken else "安裝不完整")
             button.config(state="normal" if ok is False else "disabled")
         if not state["game"]:
             hint = "請先啟動明日方舟"
         elif not state["ollama"]:
             hint = "請啟動 Ollama"
+        elif state["ollama"] == "broken":
+            hint = "Ollama 缺少檔案，請按「修復」重新安裝"
         elif not state["model"]:
             hint = "請下載 DeepSeek 模型"
         elif state["rights"] is False:
@@ -601,11 +613,14 @@ class App:
         if messagebox.askokcancel("下載模型", f"要下載 {model} 嗎？檔案可能有數 GB。", parent=self.root):
             self.write(checks.pull_model(model))
 
+    def fix_ollama(self):
+        self.write(checks.repair_ollama() if self.checks.get("ollama") == "broken" else checks.start_ollama())
+
     def start_all(self):
         if not self.checks:
             return
-        if not self.checks["ollama"]:
-            self.write(checks.start_ollama())
+        if self.checks["ollama"] is not True:
+            self.fix_ollama()
         elif not self.checks["model"]:
             self.get_model()
         if not self.checks["game"]:
@@ -822,7 +837,7 @@ class App:
                 var.set(self.cfg[name])
             self.write("快捷鍵、正讚、倒讚不能用同一個鍵")
             return
-        self.cfg.update(num_ctx=MEMORY.get(self.memory.get(), 4096), fps=FPS.get(self.fps.get(), 5), max_minutes=TIMES.get(self.limit.get(), 180), like=keys[1], dislike=keys[2], theme=self.theme.get(), mode=self.mode.get(), hotkey=self.hotkey.get(),
+        self.cfg.update(num_ctx=MEMORY.get(self.memory.get(), 4096), fps=FPS.get(self.fps.get(), 0), max_minutes=TIMES.get(self.limit.get(), 180), like=keys[1], dislike=keys[2], theme=self.theme.get(), mode=self.mode.get(), hotkey=self.hotkey.get(),
                         pause_think=bool(self.pause_think.get()),
                         battle_self=bool(self.battle_self.get()), fast=bool(self.fast.get()),
                         idle_mode=self.idle_mode.get(),
@@ -987,16 +1002,11 @@ class App:
 
     def warn_memory(self):
         """Windows 可用的記憶體額度太少時，模型很容易載入失敗。"""
-        import ctypes
-
-        class Status(ctypes.Structure):
-            _fields_ = [("size", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [
-                (n, ctypes.c_ulonglong) for n in ("ram", "ram_free", "page", "page_free", "v", "v_free", "x")]
-        s = Status()
-        s.size = ctypes.sizeof(s)
-        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(s)) and s.page_free < 4 * 2 ** 30:
-            self.write(f"注意：系統只剩 {s.page_free / 2 ** 30:.1f} GB 可用的記憶體額度，模型可能會載入失敗。"
-                       "建議先關掉不用的程式")
+        free = checks.memory_left()
+        if free is not None and free < 4:
+            self.write(f"注意：系統只剩 {free:.1f} GB 可用的記憶體額度，模型可能會載入失敗。建議先關掉不用的程式")
+        if self.checks.get("ollama") == "broken":
+            self.write("注意：Ollama 缺少 llama-server.exe，DeepSeek 無法啟動。請按 Ollama 旁邊的「修復」")
 
     def start(self):
         self.warn_memory()
@@ -1028,7 +1038,8 @@ class App:
         def post(kind, value):
             self.messages.append((kind, value, number))
 
-        eyes = Eyes(self.reader, self.cfg["fps"])
+        Load.auto, Load.speed, Load.free = not self.cfg["fps"], None, staticmethod(checks.memory_left)
+        eyes = Eyes(self.reader, self.cfg["fps"] or Load.fps)
         seen = {"items": [], "mark": None, "icons": [], "until": 0.0}
 
         def show(image, items, mark):
