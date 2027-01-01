@@ -1173,6 +1173,17 @@ assert attempt() == {"reason": "好"} and "think" not in hits[-1][1]
 assert agent(Win(Q, None, "q"), []).ctx == 3072  # 題目也跟著縮短
 b.Relief.ctx = b.Relief.layers = None
 b.Relief.fails = 0
+# 快捷鍵：重複時說明被誰使用
+import hotkeys as hk
+used = dict(hk.NORMAL)
+assert hk.problem("hotkey", ord("K"), used) == "K 已被「正讚」使用"
+assert hk.problem("like", ord("P"), used) == "P 已被「開始／停止」使用"
+assert hk.problem("like", ord("E"), used) == "E 已被「遊戲的開技能」使用"
+assert hk.problem("like", 0x20, used) == "空白鍵 已被「遊戲的暫停」使用"
+assert hk.problem("like", ord("K"), used) == hk.problem("like", 0x78, used) == ""  # 原本的鍵、F9
+assert "英文字母" in hk.problem("like", 0xBA, used)
+assert set(hk.HOTKEYS.values()) <= set(hk.WATCHED) and set(b.KEYS.values()) <= set(hk.WATCHED)
+
 # 想很久才按倒讚：意思是「想太久」，改用簡短題目直接決定，並記得下次少想
 w = Win(Q, lambda n, d: n, "q")
 a = agent(w, [])

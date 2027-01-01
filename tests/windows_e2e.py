@@ -122,6 +122,38 @@ try:
     assert app.cfg["fps"] == 0 and app.fps.get().startswith("自動")
     assert fatfish.checks.memory_left() > 0
     print("CHECKS OK", round(fatfish.checks.memory_left(), 1), "GB")
+    # 自己輸入快捷鍵：真的按鍵；重複時顯示被誰使用，並繼續等
+    app.root.deiconify()
+    app.root.update()
+    u = app.win.u
+    top = app.win.w.HWND(app.top_hwnd(app.root))
+
+    def tap(vk):
+        u.keybd_event(vk, 0, 0, 0)
+        pump(lambda: False, .15)
+        u.keybd_event(vk, 0, 2, 0)
+        pump(lambda: False, .25)
+    u.keybd_event(0x12, 0, 0, 0)  # 讓 Windows 允許切換前景視窗
+    u.SetForegroundWindow(top)
+    u.keybd_event(0x12, 0, 2, 0)
+    assert pump(lambda: u.GetForegroundWindow() == app.top_hwnd(app.root), 10), "panel not in front"
+    app.model.focus_force()
+    app.listen_for("hotkey")
+    tap(ord("K"))
+    assert app.key_note["text"] == "K 已被「正讚」使用" and app.listening == "hotkey", app.key_note["text"]
+    from PIL import ImageGrab
+    Path("screens").mkdir(exist_ok=True)
+    ImageGrab.grab().save("screens/keys.png")
+    tap(ord("E"))
+    assert app.key_note["text"] == "E 已被「遊戲的開技能」使用", app.key_note["text"]
+    tap(0x78)
+    assert app.cfg["hotkey"] == "F9" and not app.listening and app.state == "idle", app.cfg["hotkey"]
+    assert app.key_buttons["hotkey"]["text"] == "F9" and "F9" in app.status["text"]
+    app.normal_keys()
+    assert [app.cfg[k] for k in ("hotkey", "like", "dislike")] == ["P", "K", "L"]
+    app.root.iconify()
+    assert app.model.get() == app.cfg["model"], app.model.get()  # 沒有把字打進別的欄位
+    print("KEYS OK")
     # 0. 招募卡片的等級：模擬黃圈裡的數字
     from PIL import Image, ImageDraw, ImageFont
     import vision
