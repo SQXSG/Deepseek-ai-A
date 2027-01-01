@@ -28,6 +28,7 @@ jobs:
       - name: Test agent rules
         run: python tests/test_agent.py
       - name: Test on a real window
+        timeout-minutes: 10
         run: python tests/windows_e2e.py
       - name: Build app
         run: pyinstaller --noconfirm --windowed --name Fatfish --icon fatfish.ico --add-data "fatfish.ico;." --collect-all rapidocr fatfish.py

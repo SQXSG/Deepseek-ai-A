@@ -133,9 +133,13 @@ try:
         pump(lambda: False, .15)
         u.keybd_event(vk, 0, 2, 0)
         pump(lambda: False, .25)
-    u.keybd_event(0x12, 0, 0, 0)  # 讓 Windows 允許切換前景視窗
     u.SetForegroundWindow(top)
-    u.keybd_event(0x12, 0, 2, 0)
+    pump(lambda: False, .5)
+    app.root.attributes("-topmost", True)  # 點一下空白的標題文字，讓控制台到最前面
+    app.root.update()
+    u.SetCursorPos(app.hint.winfo_rootx() + 5, app.hint.winfo_rooty() + 5)
+    u.mouse_event(2, 0, 0, 0, 0)
+    u.mouse_event(4, 0, 0, 0, 0)
     assert pump(lambda: u.GetForegroundWindow() == app.top_hwnd(app.root), 10), "panel not in front"
     app.model.focus_force()
     app.listen_for("hotkey")
@@ -150,6 +154,7 @@ try:
     assert app.cfg["hotkey"] == "F9" and not app.listening and app.state == "idle", app.cfg["hotkey"]
     assert app.key_buttons["hotkey"]["text"] == "F9" and "F9" in app.status["text"]
     app.normal_keys()
+    app.root.attributes("-topmost", False)
     assert [app.cfg[k] for k in ("hotkey", "like", "dislike")] == ["P", "K", "L"]
     app.root.iconify()
     assert app.model.get() == app.cfg["model"], app.model.get()  # 沒有把字打進別的欄位
