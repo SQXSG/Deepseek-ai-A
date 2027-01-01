@@ -61,7 +61,7 @@ def agent(win, replies, mode="auto", formulas=None, stop=None, rescue=0, **kw):
     cfg = {"idle_mode": "wait", "model": "m", "theme": "歲的界園志異", "mode": mode, "goal": ""}
     a = b.Agent(win, lambda i: i.items, ask, cfg, [], formulas or b.Formulas(),
                 stop or threading.Event(), None, lambda t: None, delay=0,
-                **{"thumb": lambda i: "AAAA", "icons": lambda im, items: [], "moving": lambda a, b: True,
+                **{"thumb": lambda i: "AAAA", "icons": lambda im, items: [], "ticks": lambda im: [], "moving": lambda a, b: True,
                    "dims": lambda im, items: [bool(i.get("grey")) for i in items], "sort": lambda im, items: items,
                    "slots": lambda im, left, y: [], "back": lambda im: None, "ready": lambda im: False, **kw})
     a.asked = asked
@@ -727,7 +727,7 @@ def hire(ask):
 told = []
 w, a = hire(lambda m, s, u, c, live=None: told.append((b.json.loads(u), live.limit)) or {"reason": "練度夠又免費", "choice": 1})
 assert told[0][0]["cards"] == {"0": "鈴蘭（招募，精英 1，等級 80，6 星，希望 6）", "1": "波登可（招募，精英 1，等級 10，4 星，希望 0）"}, told
-assert told[0][1] == 40 and w.did == ["波登可", "確認招募"], w.did
+assert told[0][1] == 25 and w.did == ["波登可", "確認招募"], w.did
 
 
 def slow(*x):
@@ -1184,6 +1184,59 @@ assert hk.problem("like", ord("K"), used) == hk.problem("like", 0x78, used) == "
 assert "英文字母" in hk.problem("like", 0xBA, used)
 assert set(hk.HOTKEYS.values()) <= set(hk.WATCHED) and set(b.KEYS.values()) <= set(hk.WATCHED)
 
+# 投錢結果頁（玩家截圖）：背景會動，每次讀到的字都略有不同，只有 ✓ 能離開
+tick = {"text": "✓ 確認按鈕", "x": 1595, "y": 836, "w": 70, "h": 70}
+
+
+class Coin(Win):
+    """words 之外，每次截圖都多讀或少讀一段字。"""
+    turn = 0
+
+    def capture(self):
+        self.turn += 1
+        im = Big([dict(i) for i in self.screens[self.now]])
+        if self.now == "c":
+            im.items = im.items + [it(["天命聽憑", "奇土覆幣"][self.turn % 2], 1738, 440)]
+        im.name = self.now
+        return im
+
+
+def coins(words, **kw):
+    w = Coin({"c": [it(t, 300 + 90 * i, 500) for i, t in enumerate(words)], "n": END},
+             lambda n, d: "n" if d == ("pos", .83, .77) else n, "c")
+    a = agent(w, [], ticks=lambda im: [tick] if im.name == "c" else [], **kw)
+    a.ask = lambda m, s, u, c, live=None: sent.append(b.json.loads(u)) or {
+        "reason": "看看", "action": "click", "target": str(next(k for k, v in sent[-1]["clickable"].items() if "✓" not in v))}
+    return w, a
+
+
+sent = []
+real = ["衡-奇土生金", "衡-金寒水衍", "花-火灼土沃", "已投出", "投出時，立即獲得源石錠+4", "投出時，立即獲得希望+1", "下次投錢前變化為大炎通寶",
+        "投出的通寶將在本層生效"]
+w, a = coins(real)
+assert "充值" in a.run() and w.did == [("pos", .83, .77)] and not sent, w.did  # 不必問，直接按 ✓
+other = ["沒看過的標題", "說明甲乙丙", "說明丁戊己", "物品名稱一", "物品名稱二", "物品名稱三", "物品名稱四", "物品名稱五"]
+w, a = coins(other)  # 沒見過的頁面：✓ 第一次就列在選項最前面；選錯了很快就會改按 ✓
+assert "充值" in a.run() and len(w.did) <= 4 and "✓" in sent[0]["clickable"]["0"], (w.did, sent[:1])
+assert not a.formulas.find(a.theme, a.mode, b.signature(w.screens["c"]), "", set())  # 沒用的點擊不會變成公式
+# 舊版已經學壞的公式會很快失去信任
+w, a = coins(other)
+a.formulas.of(a.theme)["steps"].append({"mode": "auto", "sig": b.signature(w.screens["c"]), "last": "", "do": {"text": "物品名稱一"}, "ok": 9, "bad": 0})
+assert "充值" in a.run() and len(w.did) <= 6, w.did
+assert b.differs([it("獲得希望+1（下次")], [it("獲得希望+1(下次")]) == 0 and b.differs([it("存款餘額12")], [it("存款餘額16")]) == 2
+# 第一次只給必要資料
+assert not {"lessons", "recent", "tried", "method", "dim_record"} & set(sent[0]), sent[0].keys()
+
+# ✓ 的辨識：白色圓形裡的勾；✕ 與空心圓不算
+im = P.new("RGB", (1920, 1080), (120, 200, 180))
+d = ImageDraw.Draw(im)
+for x in (400, 800, 1200):
+    d.ellipse((x - 35, 565, x + 35, 635), fill="white")
+d.line([(382, 601), (395, 614), (419, 587)], fill=(239, 100, 124), width=8)
+d.line([(784, 584), (816, 616)], fill=(80, 80, 80), width=8)
+d.line([(816, 584), (784, 616)], fill=(80, 80, 80), width=8)
+assert [round(t["x"]) for t in vision.find_ticks(im)] in ([400], [401]), vision.find_ticks(im)
+
 # 想很久才按倒讚：意思是「想太久」，改用簡短題目直接決定，並記得下次少想
 w = Win(Q, lambda n, d: n, "q")
 a = agent(w, [])
@@ -1193,7 +1246,7 @@ a.say = a.said.append
 
 def dawdle(model, system, user, schema, live=None):
     sent.append((b.json.loads(user), live.limit))
-    if "直接選" in sent[-1][0]["feedback"]:
+    if "直接選" in sent[-1][0].get("feedback", ""):
         return {"reason": "快選", "action": "click", "target": "0"}
     assert a.vote(False) == "" and not live.hurry()  # 剛開始想，還沒有東西可以評價
     a.asking["at"] -= 25
@@ -1202,7 +1255,7 @@ def dawdle(model, system, user, schema, live=None):
     raise b.Hurry("x")
 
 
-a.ask = dawdle
+a.ask, b.Load.speed = dawdle, None  # 第一次要載入模型，給久一點
 a.sig = b.signature(Q["q"])
 a.image = w.capture()
 a.ask_step(Q["q"])

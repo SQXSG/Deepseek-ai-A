@@ -350,3 +350,34 @@ def skill_slots(image, left, y):
         out.append({"n": k + 1, "pos": [round(cx / width, 4), round(cy / height, 4)],
                     "on": bool((bar.min(axis=2) > 215).mean() > 0.7)})
     return out
+
+
+def find_ticks(image):
+    """找白色圓形的 ✓ 確認按鈕。✕ 和其他圓形圖案不算。"""
+    import cv2
+    import numpy as np
+    gray = np.asarray(image.convert("L"))
+    height = gray.shape[0]
+    mask = (gray > 205).astype("uint8")
+    count, _, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    out = []
+    for x, y, w, h, _ in stats[1:count].tolist():
+        if not (height * 0.022 <= h <= height * 0.11 and 0.85 <= w / h <= 1.18):
+            continue
+        part = mask[y:y + h, x:x + w]
+        yy, xx = np.mgrid[0:h, 0:w]
+        xx, yy = (xx + 0.5) / w, (yy + 0.5) / h
+        far = np.hypot(xx - 0.5, yy - 0.5) * 2
+        if part[(far > 0.78) & (far < 0.95)].mean() < 0.9 or part[far > 1.12].mean() > 0.35:
+            continue  # 不是實心圓
+        ink = (part == 0) & (far < 0.75)
+        if not 0.1 < ink[far < 0.75].mean() < 0.5:
+            continue
+        ix, iy = xx[ink], yy[ink]
+        # ✓：左上角是空的，右上角有筆畫，最低點在中間偏左
+        left = ((ix < 0.42) & (iy < 0.4)).mean()
+        right = ((ix > 0.58) & (iy < 0.5)).mean()
+        low = ix[iy > iy.max() - 0.08].mean()
+        if left < 0.03 and right > 0.15 and 0.3 < low < 0.55 and ix.max() - ix.min() > 0.45:
+            out.append({"text": "✓ 確認按鈕", "x": x + w / 2, "y": y + h / 2, "w": float(w), "h": float(h)})
+    return out
