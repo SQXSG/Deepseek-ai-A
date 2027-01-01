@@ -1,1 +1,1 @@
-VERSION = "1.4.1"  # 改版時一起更新 docs/changelog.json
+VERSION = "1.5.0"  # 改版時一起更新 docs/changelog.json

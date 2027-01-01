@@ -7,7 +7,7 @@ import threading
 import time
 from http.client import HTTPConnection, HTTPException
 
-from vision import (dim_flags, find_back, find_doors, find_icons, green_tiles, motion_near, moved,
+from vision import (card_levels, card_rank, dim_flags, find_back, find_doors, find_icons, green_tiles, motion_near, moved,
                     start_ready)
 from zh import simple
 
@@ -114,6 +114,17 @@ DEPLOY_SCHEMA = {
                    "zone": {"type": "string", "enum": ["door", "front", "rear", "wait"]}},
     "required": ["reason", "slot", "zone"],
 }
+RECRUIT_SYSTEM = """你在《明日方舟》集成戰略選擇要招募的幹員。cards 是希望足夠的人選。
+- 練度最重要：精英化與等級越高越強。精英 0、等級 1 代表沒練過，幾乎沒有戰力，除非別無選擇不要選
+- 練度相近時，再看星級、希望消耗，以及隊伍還缺什麼
+- try_new 為 true 時，可以在練度夠的人選中，選 used 裡較少用過的
+player_votes 是玩家對你先前思路的評價，只是參考，可能有誤。
+choice 填編號。reason 用繁體中文，30 字以內，說明練度與理由。"""
+RECRUIT_SCHEMA = {
+    "type": "object",
+    "properties": {"reason": {"type": "string"}, "choice": {"type": "integer"}},
+    "required": ["reason", "choice"],
+}
 ZONES = {"door": "藍門前", "front": "靠近紅門", "rear": "藍門後方"}
 METHOD_SCHEMA = {
     "type": "object",
@@ -124,6 +135,10 @@ METHOD_SCHEMA = {
 
 class Handback(Exception):
     """停止操作，把控制權還給玩家。"""
+
+
+class TooSlow(ValueError):
+    """模型超過時間還沒想好。"""
 
 
 class Rethink(ValueError):
@@ -164,12 +179,12 @@ def ask_ollama(model, system, user, schema, on_text=None, cancel=None):
     body = {"model": model, "stream": True, "think": False, "format": schema,
             # 作戰時限制長度，避免想太久；模型留在記憶體 30 分鐘，不必重新載入
             "options": {"temperature": 0.1, "num_ctx": 8192,
-                        "num_predict": 120 if schema is DEPLOY_SCHEMA else 600},
+                        "num_predict": 120 if schema in (DEPLOY_SCHEMA, RECRUIT_SCHEMA) else 600},
             "keep_alive": "30m",
             "messages": [{"role": "system", "content": system},
                          {"role": "user", "content": user}]}
     cancel = cancel or threading.Event()
-    limit = getattr(on_text, "limit", None)
+    limit, busy = getattr(on_text, "limit", None), getattr(on_text, "busy", None)
     deadline = time.time() + limit if limit else None
     text = ""
     for _ in range(2):
@@ -181,7 +196,9 @@ def ask_ollama(model, system, user, schema, on_text=None, cancel=None):
                 if cancel.is_set():
                     raise Handback("玩家停止")
                 if deadline and time.time() > deadline:
-                    raise ValueError("想太久")
+                    raise TooSlow("想太久")
+                if busy and busy():
+                    raise UserBusy("玩家正在操作")  # 不等模型說完，立刻待機
                 try:
                     kind, value = lines.get(timeout=0.1)
                 except queue.Empty:
@@ -302,7 +319,7 @@ def nearest(items, x, y, size):
 
 # 公式 ----------------------------------------------------------------------
 def recruit_cards(items, size):
-    """讀出招募介面的幹員卡：名字、是否進階、希望消耗。"""
+    """讀出招募介面的幹員卡：名字、是否進階、希望消耗。練度由 Agent.rate_cards 補上。"""
     width, height = size
     cards = []
     for tag in items:
@@ -319,7 +336,7 @@ def recruit_cards(items, size):
                     name is None or dx < abs(name["x"] - tag["x"]) / width):
                 name = it
         if name:
-            cards.append({**name, "advance": kind == "进阶", "cost": cost,
+            cards.append({**name, "tag": [tag["x"], tag["y"]], "advance": kind == "进阶", "cost": cost,
                           "show": f"{name['text']}（{'進階' if kind == '进阶' else '招募'}，"
                                   f"希望 {'?' if cost is None else cost}）"})
     return cards
@@ -546,8 +563,17 @@ class Tap:
 
     def __init__(self, win):
         self.win, self.events, self.done = win, [], threading.Event()
+        self.shots = True  # 按下的瞬間先截圖，才知道玩家當時看到什麼；作戰中不截
         self.thread = threading.Thread(target=self.loop, daemon=True)
         self.thread.start()
+
+    def shot(self):
+        if not self.shots or sum("shot" in e for e in self.events) >= 12:
+            return {}
+        try:
+            return {"shot": self.win.capture()}
+        except Handback:
+            return {}
 
     def loop(self):
         down, start, held = False, None, set(KEYS)
@@ -558,18 +584,18 @@ class Tap:
             now, pressed = time.time(), self.win.key_down(1)
             if pressed and not down:
                 pos = self.win.cursor()
-                start = (now, pos) if pos else None
+                start = (now, pos, self.shot()) if pos else None
             elif down and not pressed and start:
                 end = self.win.cursor()
                 if end:
                     self.events.append({"t": start[0], "from": start[1], "to": end,
-                                        "dur": round(now - start[0], 3)})
+                                        "dur": round(now - start[0], 3), **start[2]})
                 start = None
             down = pressed
             for name, vk in KEYS.items():
                 if self.win.key_down(vk):
                     if name not in held:
-                        self.events.append({"t": now, "key": name})
+                        self.events.append({"t": now, "key": name, **self.shot()})
                     held.add(name)
                 else:
                     held.discard(name)
@@ -595,7 +621,8 @@ class Agent:
                  icons=find_icons, moving=moved, busy=lambda: False,
                  back=find_back, ready=start_ready, doors=find_doors, tiles=green_tiles,
                  motion=motion_near, keep_shot=lambda image, name: None,
-                 dims=dim_flags, show=lambda image, items, mark: None):
+                 dims=dim_flags, show=lambda image, items, mark: None,
+                 rank=card_rank, levels=card_levels):
         self.win, self.read, self.ask, self.cfg = win, read, ask, cfg
         self.lessons, self.formulas, self.stop = lessons, formulas, stop
         self.say, self.think, self.delay = say, think, delay
@@ -603,6 +630,7 @@ class Agent:
         self.busy, self.tap, self.voucher = busy, None, ""
         self.find_back, self.start_ready = back, ready
         self.find_doors, self.find_tiles, self.motion = doors, tiles, motion
+        self.rank, self.levels = rank, levels
         self.dims, self.show, self.mark = dims, show, None  # 灰暗判斷；給玩家看的畫面；上次點的位置
         self.latest, self.votes, self.sig, self.battle_score = None, [], [], 0
         self.rethink = False  # 玩家不認同正在想的思路
@@ -967,7 +995,9 @@ class Agent:
                     self.stop.wait(0.2)
                     continue  # 已經點了但畫面還沒變，等過場結束再記
                 events, waiting = waiting, []
-                if items and events:
+                if any("shot" in e for e in events):
+                    last = self.learn_shots(events, after, last)
+                elif items and events:
                     last = self.learn_from(items, after, events[0], last)
                 if in_battle(after):
                     self.watch_battle(tap, after)
@@ -978,6 +1008,24 @@ class Agent:
         finally:
             if own:
                 tap.close()
+
+    def learn_shots(self, events, after, last):
+        """用每次按下瞬間的截圖學習，玩家操作再快也不會漏掉中間的步驟。"""
+        events = [e for e in events if "shot" in e]
+        seen = []
+        for e in events:
+            self.guard()
+            image = e.pop("shot")
+            items = self.read(image)
+            self.mark = e.get("from")
+            self.show(image, items, self.mark)  # 讓玩家看到它正在看哪一步
+            seen.append(items)
+        for i, (e, items) in enumerate(zip(events, seen)):
+            if any(has(items, w) for w in STOP_WORDS) or in_battle(items):
+                last = ""
+                continue
+            last = self.learn_from(items, seen[i + 1] if i + 1 < len(seen) else after, e, last)
+        return last
 
     def learn_from(self, items, after, event, last):
         if {i["text"] for i in after} == {i["text"] for i in items}:
@@ -1005,6 +1053,7 @@ class Agent:
         thumb, start = self.thumb(self.image), time.time()
         speed = speed_label(items, self.image.size)
         self.think("這場戰鬥請你來打，我會記住部署順序和時間")
+        tap.shots = False
         tap.take()
         events, missing = [], 0
         while missing < 3:
@@ -1014,6 +1063,7 @@ class Agent:
             if not self.win.is_front():
                 continue
             missing = 0 if in_battle(self.look()) else missing + 1
+        tap.shots = True
         out = []
         for e in events:
             if e.get("key") == "ESC":
@@ -1281,7 +1331,65 @@ class Agent:
             cards = [i for i in items if simple(i["text"]) in ("放弃", "选择助战")
                      and not self.is_dead({"text": simple(i["text"])})]
         self.allow_again(sure)
+        if cards and "tag" in cards[0]:
+            return self.pick_recruit(items, cards, hope, take)
         return self.ask_step(items, cards or None)
+
+    def rate_cards(self, cards):
+        """補上練度：精英化、星級看圖示，等級放大再讀。"""
+        try:
+            levels = self.levels(self.image, [c["tag"] for c in cards], self.read)
+        except (ValueError, AttributeError):
+            levels = [None] * len(cards)
+        for c, level in zip(cards, levels):
+            c["elite"], c["stars"] = self.rank(self.image, *c["tag"])
+            c["level"] = level
+            # 空心翅膀就是精英 0；等級沒讀到時按精英化估計
+            c["power"] = c["elite"] * 100 + (level or (40 if c["elite"] else 1)) + (c["stars"] or 3) * 6
+            raw = c["elite"] == 0 and (level is None or level <= 20)
+            c["show"] = (f"{c['text']}（{'進階' if c['advance'] else '招募'}，精英 {c['elite']}，"
+                         f"等級 {level or '?'}，{c['stars'] or '?'} 星，希望 {'?' if c['cost'] is None else c['cost']}"
+                         f"{'，幾乎沒練' if raw else ''}）")
+            c["raw"] = raw
+        return sorted(cards, key=lambda c: -c["power"])
+
+    def pick_recruit(self, items, cards, hope, take):
+        """請 DeepSeek 從人選中挑一位；題目很短，最多想 40 秒，超過就選練度最高的。"""
+        cards = self.rate_cards(cards)
+        trained = [c for c in cards if not c["raw"]]
+        pool = (trained or cards)[:8]
+        if len(pool) == 1:
+            return take(pool[0], f"只有 {pool[0]['show']} 練度夠")
+        self.say("人選：" + "、".join(c["show"] for c in pool[:4]))
+        team = [o for k, o in self.route if k == "招募"]
+        table = self.plays.of(self.theme, self.mode)["stats"].get("招募", {})
+        prompt = json.dumps({
+            "voucher": self.voucher, "hope": hope, "team": team,
+            "cards": {str(i): c["show"] for i, c in enumerate(pool)},
+            "used": {c["text"]: table.get(simple(c["text"]), {"n": 0})["n"] for c in pool},
+            "try_new": self.plays.exploring(self.theme, self.mode),
+            "note": self.cfg.get("goal", "")[:100],
+            "player_votes": self.formulas.advice(self.theme, "ui", self.sig, 3)}, ensure_ascii=False)
+        self.think("比較人選的練度，思考中…")
+
+        def live(text):
+            self.consider("ui", text)
+            if text:
+                self.think("選人：" + text)
+        live.limit, live.busy = 40, self.busy
+        try:
+            reply = self.ask(self.cfg["model"], RECRUIT_SYSTEM, prompt, RECRUIT_SCHEMA, live)
+            card, why = pool[int(reply["choice"])], str(reply["reason"])
+            if int(reply["choice"]) < 0:
+                raise IndexError
+            return take(card, why)
+        except Rethink:
+            raise
+        except TooSlow:
+            self.say("選人想太久了，先選練度最高的")
+        except (ValueError, KeyError, TypeError, IndexError):
+            self.say("沒有選出編號，先選練度最高的")
+        return take(pool[0], f"練度最高：{pool[0]['show']}")
 
     def choice_rule(self, items):
         """優先招募的幹員、每輪的分隊與路線。回傳 (原因, 動作, 目標)。"""
@@ -1432,8 +1540,9 @@ class Agent:
             "feedback": self.feedback,
             "dim_record": "點過 {tried} 次，有效 {worked} 次".format(**self.formulas.dim_record(self.theme)),
             "player_votes": self.formulas.advice(self.theme, "ui", self.sig),
-            "lessons": self.lessons, "recent": self.log[-6:],
-            "screen": [it["text"] for it in items],
+            "lessons": self.lessons[:10],
+            "recent": [{k: e[k] for k in ("did", "result")} for e in self.log[-5:]],  # 題目越短想得越快
+            "screen": [it["text"] for it in items][:50],
             "clickable": {str(i): it.get("show", it["text"]) + ("（灰暗）" if it.get("dim") else "")
                           for i, it in enumerate(choices)},
         }, ensure_ascii=False)
@@ -1444,7 +1553,11 @@ class Agent:
             self.consider("ui", text)
             if text:
                 self.think(prefix + text)
-        reply = self.ask(self.cfg["model"], SYSTEM, prompt, ACTION_SCHEMA, live)
+        live.limit, live.busy = 120, self.busy
+        try:
+            reply = self.ask(self.cfg["model"], SYSTEM, prompt, ACTION_SCHEMA, live)
+        except TooSlow:
+            return self.rescue(items, "想了 2 分鐘還沒有結果")
         action, target = str(reply["action"]), str(reply["target"]).strip()
         reason = str(reply.get("reason", ""))
         if action == "handback":
@@ -1608,7 +1721,7 @@ class Agent:
             self.consider("battle", text)
             if text:
                 self.think(title + text)
-        live.limit = limit
+        live.limit, live.busy = limit, self.busy
         try:
             plan = self.ask(self.cfg["model"], DEPLOY_SYSTEM, prompt, DEPLOY_SCHEMA, live)
             slot, zone = int(plan["slot"]), str(plan["zone"])

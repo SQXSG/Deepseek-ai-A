@@ -190,3 +190,53 @@ def preview(image, items, mark=None, width=384):
     data = io.BytesIO()
     small.save(data, "PNG")
     return base64.b64encode(data.getvalue())
+
+
+def card_rank(image, x, y):
+    """由招募卡片上的圖示判斷精英化（0 到 2）與星級。x、y 是「招募」字樣的位置。"""
+    import numpy as np
+    rgb = np.asarray(image.convert("RGB"))
+    height, width = rgb.shape[:2]
+
+    def part(left, top, right, bottom):
+        return rgb[max(0, int(y + top * height)):max(0, int(y + bottom * height)),
+                   max(0, int(x + left * width)):max(0, int(x + right * width))]
+    wing = part(-0.1275, -0.014, -0.1135, 0.032)
+    solid = float((wing.min(axis=2) > 220).mean()) if wing.size else 0.0
+    elite = 2 if solid > 0.125 else 1 if solid > 0.045 else 0  # 空心是 0，一對實心是 1，兩對是 2
+    strip = part(0.035, -0.052, 0.048, -0.036)
+    if not strip.size:
+        return elite, None
+    red, green, blue = (float(v) for v in np.median(strip.reshape(-1, 3), axis=0))
+    if red > 110 and red > green * 2.2:
+        stars = 6
+    elif red > green * 1.05 and green > blue * 1.12:
+        stars = 5
+    elif red > green * 1.2 and blue > green * 1.1:
+        stars = 4
+    else:
+        stars = 3
+    return elite, stars
+
+
+def card_levels(image, spots, read):
+    """把每張卡黃圈裡的等級放大、排成一列再辨識。回傳等級清單，讀不到為 None。"""
+    from PIL import Image, ImageChops
+    width, height = image.size
+    w, h, zoom, step = 0.0137 * width, 0.022 * height, 4, 260
+    sheet = Image.new("RGB", (step * len(spots) + 60, 200), (45, 45, 45))
+    for i, (x, y) in enumerate(spots):
+        cx, cy = x - 0.1315 * width, y + 0.0585 * height
+        cut = image.convert("RGB").crop((int(cx - w / 2), int(cy - h / 2), int(cx + w / 2), int(cy + h / 2)))
+        # 黃圈的藍色很低，取三色最小值後只剩白色數字
+        red, green, blue = cut.split()
+        cut = ImageChops.darker(ImageChops.darker(red, green), blue).resize(
+            (int(w * zoom), int(h * zoom)), Image.LANCZOS).convert("RGB")
+        sheet.paste(cut, (i * step + 60, 100 - cut.size[1] // 2))
+    out = [None] * len(spots)
+    for it in read(sheet):
+        digits = "".join(c for c in it["text"] if c.isdigit())
+        i = int((it["x"] - 60) // step)
+        if digits and 0 <= i < len(out) and 1 <= int(digits) <= 90:
+            out[i] = int(digits)
+    return out

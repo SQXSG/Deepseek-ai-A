@@ -105,6 +105,20 @@ player = fatfish.GameWindow(fatfish.DEFAULTS["window_titles"])
 code = 1
 try:
     assert pump(lambda: app.checks.get("ollama") and app.checks["model"], 30), app.checks
+    # 0. 招募卡片的等級：模擬黃圈裡的數字
+    from PIL import Image, ImageDraw, ImageFont
+    import vision
+    sheet = Image.new("RGB", (1919, 1079), (45, 45, 45))
+    pen, font = ImageDraw.Draw(sheet), ImageFont.truetype("arial.ttf", 22)
+    spots, levels = [], [70, 1, 80, 10, 55, 90]
+    for i, n in enumerate(levels):
+        x, y = (878, 1405)[i % 2], 236 + 185 * (i // 2)
+        spots.append((x, y))
+        pen.ellipse((x - 268, y + 46, x - 235, y + 79), outline=(240, 210, 30), width=3)
+        pen.text((x - 251, y + 63), str(n), font=font, fill="white", anchor="mm")
+    got = vision.card_levels(sheet, spots, fatfish.Reader())
+    print("levels", got)
+    assert sum(a == b for a, b in zip(got, levels)) >= 5, got
     # 1. 玩家示範
     one = tmp / "one"
     game = begin("watch", one)
@@ -173,9 +187,12 @@ try:
     assert pump(lambda: app.agent and app.agent.latest and app.view.winfo_ismapped(), 30), "no preview picture"
     assert pump(player.attach, 10)
     app.user.last = 0
+    notes = []
     for key in ("L", "K"):
         threading.Thread(target=player.press, args=(ord(key),)).start()  # K 在 2 秒內，不算
         pump(lambda: False, 0.4)
+        notes.append(app.banner.cget("text"))
+    assert "收到不認同" in notes[0] and "等 2 秒" in notes[1], plain(notes)
     votes = lambda: app.formulas.of(app.cfg["theme"]).get("votes", [])
     assert pump(votes, 30) and [(v["up"], v["down"]) for v in votes()] == [(0, 1)], votes()
     assert not app.user.busy(), "voting triggered standby"

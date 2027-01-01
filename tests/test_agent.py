@@ -501,10 +501,12 @@ w = Recruit({"r": blind, "p": screen(True), "n": END}, lambda n, d: "p" if d == 
 assert "充值" in agent(w, []).run() and w.did == ["確認招募", "電弧", "確認招募"], w.did
 plain = [i for i in screen(False) if i["text"] != "電弧"]
 w = Recruit({"r": plain, "p": screen(True), "n": END}, lambda n, d: {"海霓": "p", "確認招募": "n"}.get(d, n), "r")
-a = agent(w, [("click", "海霓（招募，希望 2）")])
+seen = []
+a = agent(w, [], rank=lambda im, x, y: (1, 5), levels=lambda im, spots, read: [60] * len(spots))
+a.ask = lambda m, s, u, c, live=None: seen.append(b.json.loads(u)["cards"]) or {
+    "reason": "r", "choice": next(int(k) for k, v in seen[0].items() if v.startswith("海霓"))}
 assert "充值" in a.run() and w.did == ["海霓", "確認招募"], w.did
-listed = b.json.loads(a.asked[0])["clickable"].values()
-assert "某六星（招募，希望 9）" not in listed and "放棄" not in listed and len(listed) == 4, listed
+assert len(seen[0]) == 4 and not any(v.startswith(("某六星", "放棄")) for v in seen[0].values()), seen  # 希望不夠的不列
 
 # 所有關鍵字的繁體寫法都要能對應
 for trad, word in (("編隊", "编队"), ("快捷編隊", "快捷编队"), ("編隊上限", "编队上限"), ("幹員", "干员"), ("錢盒", "钱盒"),
@@ -702,6 +704,92 @@ d.rectangle((930, 790, 990, 805), fill=(255, 255, 255))
 two = [dict(text="招募", x=570, y=797, w=64, h=30), dict(text="招募", x=960, y=797, w=64, h=30), dict(text="無框", x=5, y=5)]
 assert vision.dim_flags(im, two) == [True, False, False]
 assert b.base64.b64decode(vision.preview(im, two, [.5, .5]))[1:4] == b"PNG"
+
+# 招募其他角色：標出練度，不選沒練過的；模型太慢就選練度最高的
+ranks = {"海霓": (0, 5, 1), "鈴蘭": (1, 6, 80), "但書": (0, 5, 1), "深海色": (0, 4, 1), "某六星": (2, 6, 90), "波登可": (1, 4, 10)}
+others = [i for i in screen(False) if i["text"] not in ("電弧",)]
+for x, y, cost, name in ((1405, 606, 0, "波登可"),):
+    others += [it("招募", x, y), it(str(cost), x + 22, y + 31), it(name, x - 10, y + 68)]
+where = {(c["tag"][0], c["tag"][1]): c["text"] for c in b.recruit_cards(others, Big.size)}
+
+
+def hire(ask):
+    w = Recruit({"r": others, "p": screen(True), "n": END}, lambda n, d: "n" if d == "確認招募" and n == "p" else "p" if n == "r" else n, "r")
+    a = agent(w, [], rank=lambda im, x, y: ranks[where[(x, y)]][:2],
+              levels=lambda im, spots, read: [ranks[where[tuple(s)]][2] for s in spots])
+    a.ask, a.said = ask, []
+    a.say = a.said.append
+    assert "充值" in a.run()
+    return w, a
+
+
+told = []
+w, a = hire(lambda m, s, u, c, live=None: told.append((b.json.loads(u), live.limit)) or {"reason": "練度夠又免費", "choice": 1})
+assert told[0][0]["cards"] == {"0": "鈴蘭（招募，精英 1，等級 80，6 星，希望 6）", "1": "波登可（招募，精英 1，等級 10，4 星，希望 0）"}, told
+assert told[0][1] == 40 and w.did == ["波登可", "確認招募"], w.did
+
+
+def slow(*x):
+    raise b.TooSlow("想太久")
+
+
+w, a = hire(slow)
+assert w.did == ["鈴蘭", "確認招募"] and any("想太久" in t for t in a.said), w.did
+w, a = hire(lambda *x: {"reason": "r", "choice": 99})
+assert w.did == ["鈴蘭", "確認招募"]
+
+# 一般畫面想太久也不會無限等
+a = agent(Win(Q, lambda n, d: n, "q"), [])
+a.ask = slow
+assert "2 分鐘" in a.run()
+
+# 精英化與星級的辨識
+from PIL import Image as P, ImageDraw
+import vision
+for solid, color, want in ((0, (151, 37, 39), (0, 6)), (4, (194, 172, 133), (1, 5)), (9, (114, 73, 96), (2, 4)), (0, (60, 90, 120), (0, 3))):
+    im = P.new("RGB", (1919, 1079), (49, 49, 49))
+    d = ImageDraw.Draw(im)
+    d.rectangle((800, 175, 990, 215), fill=color)
+    if solid:
+        d.rectangle((634, 222, 659, 222 + solid - 1), fill=(255, 255, 255))
+    assert vision.card_rank(im, 878, 236) == want, (vision.card_rank(im, 878, 236), want)
+got = vision.card_levels(im, [(878, 236), (1405, 236), (878, 421)], lambda s: [it("70", 60 + 70, 100), it("LV1", 260 + 130, 100)])
+assert got == [70, 1, None], got
+
+# 待機學習：用按下瞬間的截圖，連續快速操作也每一步都學到
+g = b.Formulas()
+fast = [{**click(.1, .1, time.time()), "shot": Img(S["a"])}, {**click(.005, .005, time.time()), "shot": Img(S["b"])}]
+shown = []
+w = WatchWin(None, None, 0)
+w.screens_list, w.stop = [S["a"], [it("地图"), it("洪陆楼", 9, 9)], [it("地图"), it("洪陆楼", 9, 9)]], threading.Event()
+FakeTap.script = {2: fast}
+a = agent(w, [], mode="watch", formulas=g, stop=w.stop, tap=FakeTap, show=lambda im, items, mark: shown.append(mark))
+a.run()
+assert [x["do"] for x in g.of(T1)["steps"]] == [{"text": "开始探索"}, {"text": "出发"}], g.of(T1)["steps"]
+assert [.1, .1] in shown, "preview did not follow the player"
+
+# 模型還在想時玩家動了：立刻中斷，不等模型
+hold = socket_server = __import__("socket").create_server(("127.0.0.1", 0))
+b.OLLAMA = hold.getsockname()
+
+
+def watching(text):
+    pass
+
+
+watching.busy = lambda: True
+t0 = time.time()
+try:
+    b.ask_ollama("m", "s", "u", {}, watching)
+    raise AssertionError("kept thinking")
+except b.UserBusy:
+    assert time.time() - t0 < 2
+watching.busy, watching.limit = None, 0.3
+try:
+    b.ask_ollama("m", "s", "u", {}, watching)
+    raise AssertionError("no limit")
+except b.TooSlow:
+    pass
 
 # 玩家操作時待機，停手後才接手；待機時可以學習
 hands = [True] * 6

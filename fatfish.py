@@ -354,6 +354,7 @@ class App:
             if self.cfg[name] not in HOTKEYS:
                 self.cfg[name] = DEFAULTS[name]
         self.agent, self.voted, self.vote_down = None, 0.0, set()
+        self.flash, self.banner_now, self.thought_at = None, None, ("", 0.0, 0)
         if self.cfg["goal"].startswith("進行集成戰略（肉鴿），選擇穩定"):
             self.cfg["goal"] = ""  # 舊版預設文字已改由模式決定
         if self.cfg["theme"] not in THEMES:
@@ -658,17 +659,40 @@ class App:
         fresh, self.vote_down = down - self.vote_down, down
         if not fresh or self.cfg["mode"] != "auto" or not self.agent or not self.win.is_front():
             return
-        if time.time() - self.voted < 2:
+        wait = 2 - (time.time() - self.voted)
+        if wait > 0:
+            self.flash = ("評價太快了，等 2 秒再按", "#5b6785", time.time() + 0.8)
             return
         good = "like" in fresh
         did = self.agent.vote(good)
         if did:
             self.voted = time.time()
-            self.show_thought(f"收到，你{'認同' if good else '不太認同'}：{did}。我會當作參考")
+            self.flash = ((f"✓ 收到認同：{did[:16]}", "#1a8f4c") if good else
+                          (f"↺ 收到不認同：{did[:16]}", "#c2571a")) + (time.time() + 1.6,)
         else:
-            self.show_thought("還沒有動作可以評價")
+            self.flash = ("還沒有思路可以評價", "#5b6785", time.time() + 1)
+
+    def refresh_banner(self):
+        """橫幅依序顯示：評價提示 → 待機 → 操作中；思考時顯示已經想了幾秒。"""
+        if self.flash and time.time() < self.flash[2]:
+            now = self.flash[:2]
+        elif self.resting:
+            learn = self.cfg["idle_mode"] == "learn"
+            now = (f"大肥魚{'在看你操作並學習' if learn else '待機中'}　你停手 5 秒後繼續", "#3159e0")
+        else:
+            now = (self.doing, "#3159e0")
+        if now != self.banner_now:
+            self.banner_now = now
+            self.banner.config(text=now[0], bg=now[1])
+            self.place_overlay()
+        text, since, shown = self.thought_at
+        seconds = int(time.time() - since)
+        if "思考中" in text and seconds >= 3 and seconds != shown:
+            self.thought_at = (text, since, seconds)
+            self.thought.config(text=f"大肥魚在想：{text}（{seconds} 秒）")
 
     def show_thought(self, text):
+        self.thought_at = (text[:120], time.time(), 0)
         self.thought.config(text=f"大肥魚在想：{text[:120]}")
         self.place_overlay()
 
@@ -753,12 +777,10 @@ class App:
         self.was_down = down
         if self.state == "running":
             self.check_votes()
+            self.refresh_banner()
         if self.state == "running" and self.user:
             resting = self.user.busy()
-            if resting != self.resting:
-                self.resting = resting
-                self.banner.config(text="大肥魚待機中　你停手 5 秒後繼續" if resting else self.doing)
-                self.place_overlay()
+            self.resting = resting
         while self.messages:
             kind, value, number = self.messages.pop(0)
             current = number == self.round and self.state == "running"
@@ -903,7 +925,9 @@ class App:
         doing = "大肥魚正在學習" if mode == "watch" else "大肥魚正在操作"
         self.status.config(text=f"{doing}（{MODES[mode][0]}），按 {key} 停止")
         self.halt_button.config(state="normal")
-        self.doing, self.resting = f"{doing}　按 {key} 停止", False
+        votes = f"　{self.cfg['like']} 認同　{self.cfg['dislike']} 不認同" if mode == "auto" else ""
+        self.doing, self.resting = f"{doing}　按 {key} 停止{votes}", False
+        self.flash = self.banner_now = None
         self.show_overlay(self.doing)
         # 一般學習本來就是玩家在操作，不需要待機
         self.user = None if mode == "watch" else UserWatch(
