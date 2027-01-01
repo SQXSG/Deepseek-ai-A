@@ -7,7 +7,7 @@ import threading
 import time
 from http.client import HTTPConnection, HTTPException
 
-from vision import find_icons, moved
+from vision import find_back, find_icons, moved, start_ready
 from zh import simple
 
 OLLAMA = ("127.0.0.1", 11434)
@@ -43,6 +43,9 @@ FULL_WORD = "余额已达上限"
 
 STOP_WORDS = ["储值", "充值", "支付", "付款", "至纯源石"]
 BLOCK_WORDS = ["采购中心", "寻访", "组合包", "账号", "登出", "删除", "提取", "取款"]
+# 只是查看資料或進入編輯的按鈕，按了不會前進（必須完全相同才算）
+MENU_WORDS = {"编队", "快捷编队", "编队上限", "干员", "收藏品", "钱盒", "敌方情报", "地图", "目标生命值", "指挥等级"}
+GO_SPOT, START_SPOT = [0.912, 0.8], [0.86, 0.94]  # 「前往出發」與「開始行動」的位置
 GIVE_UP_WORDS = ["放弃探索", "放弃本次", "放弃行动"]
 
 # 主題知識：給 DeepSeek 參考的事實，以及優先招募的幹員
@@ -490,12 +493,15 @@ class Agent:
 
     def __init__(self, win, read, ask, cfg, lessons, formulas, stop, plays=None,
                  say=print, think=lambda t: None, delay=0.35, thumb=thumbnail, tap=Tap,
-                 icons=find_icons, moving=moved, busy=lambda: False):
+                 icons=find_icons, moving=moved, busy=lambda: False,
+                 back=find_back, ready=start_ready):
         self.win, self.read, self.ask, self.cfg = win, read, ask, cfg
         self.lessons, self.formulas, self.stop = lessons, formulas, stop
         self.say, self.think, self.delay = say, think, delay
         self.thumb, self.new_tap, self.find_icons, self.moving = thumb, tap, icons, moving
         self.busy, self.tap, self.voucher = busy, None, ""
+        self.find_back, self.start_ready = back, ready
+        self.quiet, self.go_back = 0, False  # 多少步沒有實際進展；下一步要不要返回
         self.dead, self.counts, self.feedback = set(), {}, ""  # 這個畫面點了沒用的地方
         self.theme, self.mode = cfg["theme"], cfg["mode"]
         self.log, self.last, self.runs = [], "", 0
@@ -547,6 +553,49 @@ class Agent:
         key = self.key_of(do)
         return key in self.dead or self.banned.get((self.place, key), 0) > self.steps
 
+    @staticmethod
+    def on_map(items):
+        return has(items, "目标生命值")
+
+    def progress(self):
+        """有實際進展：重新計算打轉與停滯。"""
+        self.quiet = self.spins = 0
+
+    def back_step(self, items, why):
+        """按左上角返回上一步。戰鬥和地圖畫面不按。"""
+        if in_battle(items) or self.on_map(items):
+            return None
+        pos = self.find_back(self.image)
+        if not pos or self.is_dead({"pos": pos}):
+            return None
+        self.think(why)
+        self.perform({"pos": pos}, None)
+        return None, "按左上角返回", why, "", {"pos": pos, "rule": "back"}
+
+    def nav_rule(self, items):
+        """出戰流程：地圖按「前往出發」，編隊按「開始行動」，走錯就返回。"""
+        def press(why, name, pos, rule):
+            if self.is_dead({"pos": pos}):
+                return None
+            self.think(why)
+            self.perform({"pos": pos}, None)
+            return None, f"點擊「{name}」", why, "", {"pos": pos, "rule": rule}
+        if has(items, "编队上限") or has(items, "快捷编队"):
+            if has(items, "开始行动") or self.start_ready(self.image):
+                step = press("隊伍準備好了，開始行動", "開始行動", START_SPOT, "start")
+            else:
+                step = self.back_step(items, "這裡只是編輯隊伍，不能出戰，返回上一步")
+            if step:
+                return step
+        if self.go_back:
+            self.go_back = False
+            step = self.back_step(items, "一直沒有進展，返回上一步重新來")
+            if step:
+                return step
+        if self.on_map(items) and any(has(items, w) for w in ("敌方情报", "READYTO", "前往出发")):
+            return press("已經選好關卡，前往出發", "前往出發", GO_SPOT, "go")
+        return None
+
     def allow_again(self, do):
         key = self.key_of(do)
         self.dead.discard(key)
@@ -555,6 +604,12 @@ class Agent:
     def locate(self, items):
         """認出這是哪一個看過的畫面；沒有文字的畫面都算同一個。"""
         sig = signature(items)
+        self.quiet += 1
+        if self.quiet >= 150:
+            raise Handback("試了 150 步都沒有實際進展")
+        if self.quiet % 25 == 0:
+            self.say("很久沒有進展，返回上一步重新來")
+            self.go_back = True
         if len(sig) < 2:
             self.place = -1
             return
@@ -562,6 +617,8 @@ class Agent:
             if similar(sig, old) >= 0.75:
                 self.place = i
                 return
+        if len(self.places) < 60:
+            self.quiet = 0  # 到了沒看過的畫面，也算進展
         self.places.append(sig)
         self.place = len(self.places) - 1
 
@@ -578,7 +635,7 @@ class Agent:
             raise Handback("換過好幾種做法，還是一直回到同樣的畫面")
         for pair in pairs:
             self.banned[pair] = self.steps + 20
-        self.trail = []
+        self.trail, self.go_back = [], True
         self.feedback = "你一直在同樣幾個畫面打轉。剛才那些做法已停用，請改用完全不同的選擇"
         self.say("發現自己在打轉，換一種做法")
 
@@ -612,11 +669,15 @@ class Agent:
         return self.blank_step("這是展示畫面，點空白處繼續")
 
     def rescue(self, items, reason):
-        """不知道該做什麼時自己想辦法：圖示 → 空白處 → 等待 → ESC。都不行才交還。"""
+        """不知道該做什麼時自己想辦法：圖示 → 返回 → 空白處 → 等待 → ESC。都不行才交還。"""
         self.rescues += 1
         if self.rescues > self.rescue_limit:
             raise Handback(reason or "試過各種方法，還是不知道下一步")
         self.say(f"不確定（{reason[:40]}），自己試試看")
+        if self.rescues > 1:
+            step = self.back_step(items, "不確定下一步，先返回上一步")
+            if step:
+                return step
         icons = self.icon_choices(items)
         if icons:
             why = "不確定下一步，試試這個圖示"
@@ -658,7 +719,7 @@ class Agent:
 
     def blocked(self, text):
         text = simple(text)
-        if any(w in text for w in BLOCK_WORDS):
+        if text in MENU_WORDS or any(w in text for w in BLOCK_WORDS):
             return True
         # 只有刷錢模式存完款之後，才可以放棄探索
         return (any(w in text for w in GIVE_UP_WORDS)
@@ -677,6 +738,8 @@ class Agent:
         out = []
         for icon in self.find_icons(self.image, items):
             pos = [round(icon["x"] / width, 2), round(icon["y"] / height, 2)]
+            if self.on_map(items) and pos[1] > 0.88:
+                continue  # 地圖下方是收藏品、幹員、編隊，按了不會前進
             if not self.is_dead({"pos": pos}):
                 out.append({**icon, "pos": pos})
         return out
@@ -780,7 +843,8 @@ class Agent:
             x, y = event["from"]
             size = self.image.size
             hit = nearest(items, x * size[0], y * size[1], size)
-            if hit and any(w in simple(hit["text"]) for w in BLOCK_WORDS):
+            if hit and (simple(hit["text"]) in MENU_WORDS or
+                        any(w in simple(hit["text"]) for w in BLOCK_WORDS)):
                 return last
             do = {"text": simple(hit["text"])} if hit else {"pos": [round(x, 4), round(y, 4)]}
             name = f"點擊「{hit['text']}」" if hit else "點擊圖示"
@@ -827,6 +891,7 @@ class Agent:
                     self.think("這場交給你，打完我再繼續")
                     self.wait_battle_end(time.time())
                 items, self.stuck, self.used, self.last = self.look(), 0, set(), "戰鬥"
+                self.progress()
                 self.tried = set()
                 continue
             if self.busy():
@@ -863,12 +928,15 @@ class Agent:
                 step["ok" if good else "bad"] += 1
                 if not good:
                     self.used.add(id(step))
-            elif good and do and "invest" not in do and "choice" not in do:
+            elif good and do and not {"invest", "choice", "rule"} & set(do):
                 self.formulas.learn(self.theme, self.mode, signature(items), self.last, do)
             if do and "choice" in do:
                 self.tried.add(do["text"])
             if good and do:
                 self.remember_choice(items, do)
+                if "invest" in do or do.get("rule") in ("go", "start"):
+                    self.progress()
+                self.nodes += do.get("rule") == "go"
             if do and "invest" in do:
                 self.deposits += good
                 self.deposit_misses = 0 if good else self.deposit_misses + 1
@@ -896,6 +964,9 @@ class Agent:
                 self.think(f"公式：{did}")
                 self.perform(do, target)
                 return None, did, "刷錢公式", "", do
+        step = self.nav_rule(items)
+        if step:
+            return step
         reveal = self.reveal_rule(items)
         if reveal:
             return reveal
@@ -924,6 +995,9 @@ class Agent:
             do, target = step["do"], None
             if self.is_dead(do):
                 self.used.add(id(step))
+                continue
+            if "pos" in do and self.on_map(items) and do["pos"][1] > 0.88:
+                self.used.add(id(step))  # 舊版學到的「點編隊」不再使用
                 continue
             if do.get("quit") and not (self.mode == "money" and self.deposit_done):
                 self.used.add(id(step))
@@ -1079,8 +1153,6 @@ class Agent:
             kind, option = do["choice"]
             if kind == "分隊":
                 self.squad = option
-            elif kind == "路線":
-                self.nodes += 1
             elif kind == "招募券":
                 self.voucher = do["text"]
             elif kind == "招募" and option == STARS.get(self.theme, {}).get("name"):

@@ -61,7 +61,8 @@ def agent(win, replies, mode="auto", formulas=None, stop=None, rescue=0, **kw):
     cfg = {"idle_mode": "wait", "model": "m", "theme": "歲的界園志異", "mode": mode, "goal": ""}
     a = b.Agent(win, lambda i: i.items, ask, cfg, [], formulas or b.Formulas(),
                 stop or threading.Event(), None, lambda t: None, delay=0,
-                **{"thumb": lambda i: "AAAA", "icons": lambda im, items: [], "moving": lambda a, b: True, **kw})
+                **{"thumb": lambda i: "AAAA", "icons": lambda im, items: [], "moving": lambda a, b: True,
+                   "back": lambda im: None, "ready": lambda im: False, **kw})
     a.asked = asked
     a.rescue_limit = rescue
     return a
@@ -410,6 +411,61 @@ a = agent(w, [("click", "海霓（招募，希望 2）")])
 assert "充值" in a.run() and w.did == ["海霓", "確認招募"], w.did
 listed = b.json.loads(a.asked[0])["clickable"].values()
 assert "某六星（招募，希望 9）" not in listed and "放棄" not in listed and len(listed) == 4, listed
+
+# 所有關鍵字的繁體寫法都要能對應
+for trad, word in (("編隊", "编队"), ("快捷編隊", "快捷编队"), ("編隊上限", "编队上限"), ("幹員", "干员"), ("錢盒", "钱盒"),
+                   ("敵方情報", "敌方情报"), ("地圖", "地图"), ("目標生命值", "目标生命值"), ("指揮等級", "指挥等级"),
+                   ("前往出發", "前往出发"), ("開始行動", "开始行动"), ("開始探索", "开始探索"), ("繼續探索", "继续探索"),
+                   ("放棄探索", "放弃探索"), ("放棄本次", "放弃本次"), ("放棄行動", "放弃行动"), ("確認投資", "确认投资"),
+                   ("投資入口", "投资入口"), ("詭意行商", "诡意行商"), ("緊急作戰", "紧急作战"), ("選擇助戰", "选择助战"),
+                   ("確認招募", "确认招募"), ("進階", "进阶"), ("查看詳情", "查看详情"), ("儲值", "储值"), ("至純源石", "至纯源石"),
+                   ("採購中心", "采购中心"), ("尋訪", "寻访"), ("組合包", "组合包"), ("帳號", "账号"), ("刪除", "删除"),
+                   ("餘額已達上限", "余额已达上限"), ("點擊任意", "点击任意"), ("輕觸繼續", "轻触继续")):
+    assert b.simple(trad) == word, (trad, b.simple(trad))
+
+# 地圖 → 前往出發 → 開始行動；誤入編輯隊伍會返回，不再點編隊
+board = [it("目標生命值", 290, 28), it("洪陸樓", 990, 40), it("正經生意", 674, 643), it("狡鼴三窟", 674, 462),
+         it("敵方情報", 1361, 553), it("地圖", 1534, 552), it("幹員", 1472, 1048), it("編隊", 1677, 1048), it("收藏品", 243, 1048)]
+team = [it("快捷編隊", 1550, 52), it("編隊上限", 196, 1032), it("3/6", 360, 1032), it("電弧", 471, 346)]
+go, start, back = ("pos", .912, .8), ("pos", .86, .94), ("pos", .085, .043)
+w = Win({"edit": team, "map": board, "team": team + [it("開始行動", 1612, 1012)], "n": END},
+        lambda n, d: {("edit", back): "map", ("map", go): "team", ("team", start): "n"}.get((n, d), n), "edit")
+a = agent(w, [], back=lambda im: [.085, .043])
+assert "充值" in a.run() and w.did == [back, go, start] and a.nodes == 1, w.did
+# 「開始行動」是美術字，讀不到時用右下角的橘色判斷
+w = Win({"team": team, "n": END}, lambda n, d: "n" if d == start else n, "team")
+assert "充值" in agent(w, [], back=lambda im: [.085, .043], ready=lambda im: True).run() and w.did == [start]
+# 還沒選關卡時，編隊、幹員這些不會列為選項；地圖上不按返回
+idle = [i for i in board if i["text"] not in ("敵方情報", "地圖")]
+a = agent(Win({"m": idle}, lambda n, d: n, "m"), [("click", "0")] * 14, back=lambda im: [.085, .043])
+a.run()
+listed = set(b.json.loads(a.asked[0])["clickable"].values())
+assert listed == {"洪陸樓", "正經生意", "狡鼴三窟"}, listed
+assert back not in a.win.did
+# 學過的錯誤公式（點編隊）也不會再用
+f = b.Formulas()
+f.learn("歲的界園志異", "watch", b.signature(idle), "", {"text": "编队"})
+a = agent(Win({"m": idle}, lambda n, d: n, "m"), [("click", "0")] * 14, formulas=f)
+a.run()
+assert "編隊" not in a.win.did
+
+# 一直有變化但沒進展（像卡了一晚）：每 25 步返回一次，150 步後交還
+loop = {i: [it("畫面固定文字甲"), it("固定文字乙", 3, 3), it("固定文字丙", 4, 4), it("按鈕", 5, 5), it(str(i), 6, 6)] for i in range(400)}
+w = Win(loop, lambda n, d: n + 1, 0)
+a = agent(w, [("click", str(k % 4)) for k in range(400)], back=lambda im: [.085, .043])
+a.track = a.check_spin = lambda *x: None
+assert "150 步" in a.run() and w.did.count(back) >= 4, w.did.count(back)
+
+# 返回鍵與開始行動的辨識
+from PIL import Image as P, ImageDraw
+import vision
+im = P.new("RGB", (1920, 1080), (196, 196, 196))
+assert vision.find_back(im) is None and not vision.start_ready(im)
+d = ImageDraw.Draw(im)
+d.rectangle((25, 13, 213, 80), fill=(49, 49, 49))
+d.rectangle((1450, 950, 1919, 1079), fill=(230, 90, 30))
+assert vision.find_back(im) == [.085, .043] and vision.start_ready(im)
+assert vision.find_back(P.new("RGB", (1920, 1080), (49, 49, 49))) is None  # 全黑的載入畫面
 
 # 玩家操作時待機，停手後才接手；待機時可以學習
 hands = [True] * 6

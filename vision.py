@@ -66,6 +66,30 @@ def find_icons(image, items, limit=8):
     return icons
 
 
+def _area(image, left, top, right, bottom):
+    """某個區域（以畫面比例表示）的平均顏色與最大變化。"""
+    from PIL import ImageStat
+    width, height = image.size
+    stat = ImageStat.Stat(image.convert("RGB").crop((
+        int(left * width), int(top * height), int(right * width), int(bottom * height))))
+    return stat.mean, max(stat.stddev)
+
+
+def find_back(image):
+    """左上角的返回按鈕（一條深灰色橫條）。地圖與戰鬥畫面沒有它，會回傳 None。"""
+    bar, noise = _area(image, 0.06, 0.022, 0.108, 0.066)
+    gap, _ = _area(image, 0.1135, 0.02, 0.121, 0.066)
+    if noise < 6 and all(35 < c < 70 for c in bar) and abs(gap[1] - bar[1]) > 40:
+        return [0.085, 0.043]
+    return None
+
+
+def start_ready(image):
+    """編隊畫面右下角是否有橘色的「開始行動」。"""
+    color, _ = _area(image, 0.775, 0.91, 0.975, 0.975)
+    return color[0] > 150 and color[0] - color[2] > 40
+
+
 def moved(a, b):
     """兩張截圖是否有東西在動，用來判斷戰鬥是否已暫停。"""
     from PIL import ImageChops
