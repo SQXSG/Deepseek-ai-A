@@ -1725,7 +1725,11 @@ class Agent:
             self.mark = pos
             self.win.click_at(*pos)
             self.stop.wait(0.35 if self.delay else 0)
-            if self.selected(self.look()):
+            items = self.look()
+            if not self.selected(items) and not self.fighting(items):
+                unit["next"] = time.time() + 5
+                return None  # 戰鬥可能已經結束，不要再點
+            if self.selected(items):
                 hit, self.shift = pos, [pos[0] - unit["to"][0], pos[1] - unit["to"][1]]
                 break
         if not hit:

@@ -238,7 +238,7 @@ try:
     assert pump(lambda: field.exists() and field.read_text().count("aim") == 2
                 and "skill" in field.read_text(), 120), \
         field.read_text() if field.exists() else "nothing happened"
-    pump(lambda: False, 8)
+    pump(lambda: app.formulas.count(app.cfg["theme"])[1], 40)
     app.finish("test")
     game.kill()
     print("battle", field.read_text().split("\n"), plans)
