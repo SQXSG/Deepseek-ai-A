@@ -348,6 +348,32 @@ a.fight(a.look())
 drops = [d[1][0] for d in w.did if isinstance(d, tuple)]
 assert drops[:2] == [[.25, .5], [.33, .6]] and w.left == 0, drops
 
+# 費用讀不到：從右到左逐張試，拿不起來就換下一張，不會一直抓同一個空位
+class Blind(Field):
+    def capture(self):
+        im = super().capture()
+        im.items = [i for i in im.items if not i["text"].isdecimal()]
+        im.crop = lambda box: im
+        im.resize = lambda size: Img([])
+        return im
+
+    def deploy(self, card, pick):
+        self.bare = abs(card[0] - .825) > .03
+        spot = pick(self.capture())
+        self.did.append(round(card[0], 3))
+        if spot and not self.bare:
+            self.left, self.end = 0, self.looks + 6
+
+
+w, a, f = battle(lambda *x: {"reason": "r", "slot": 0, "zone": "door"})
+w = Blind(None, None, 0)
+w.walls, w.end, a.win = [], 0, w
+a.find_tiles = lambda im: [] if w.bare else GREEN
+a.moving = lambda x, y: not w.paused
+a.fight(a.look())
+tries = [d for d in w.did if isinstance(d, float)]
+assert w.left == 0 and tries[-1] == .825, tries
+
 # 扣血就進入緊急處理：暫停後一定守藍門；扣過血的打法不會變成公式
 seen = []
 

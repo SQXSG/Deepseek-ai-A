@@ -1390,6 +1390,18 @@ class Agent:
                     life = int(text)
         return slots, cost, left, life
 
+    def read_bar(self):
+        """整張畫面讀不到費用時，把下方幹員列放大再讀一次。"""
+        width, height = self.image.size
+        top = int(height * 0.78)
+        bar = self.image.crop((0, top, width, height)).resize((width * 2, (height - top) * 2))
+        out = []
+        for it in sorted(self.read(bar), key=lambda i: i["x"]):
+            text = simple(it["text"])
+            if text.isdecimal() and len(text) <= 2:
+                out.append({"cost": int(text), "x": round(it["x"] / 2 / width, 4)})
+        return out
+
     def fighting(self, items):
         """是否在作戰中。讀不到「可放置角色」時，改看上方的敵人數與速度。"""
         if in_battle(items):
@@ -1471,7 +1483,8 @@ class Agent:
                  f"紅門：{'找到' if doors.get('red') else '沒找到'}")
         slots, cost, left, life = self.read_battle(items)
         full, missing, still, calm, alarm = life, 0, 0, [], False
-        last_frame, sped = None, speed != "1X"
+        last_frame, sped, empty = None, speed != "1X", []
+        self.green_seen = False  # 這場看過綠色格子後，沒亮就代表沒拿到幹員
 
         def resume():
             nonlocal stopped, paused
@@ -1482,9 +1495,17 @@ class Agent:
 
         while time.time() - start < 1200:
             try:
+                if not slots and left and not missing:
+                    slots = self.read_bar()
                 ready = [s for s in slots if cost is None or s["cost"] <= cost]
-                if not slots and left:  # 讀不到費用時，從最右邊的幹員開始試
-                    ready = [{"cost": None, "x": round(0.95 - 0.085 * i, 3)} for i in range(min(left, 3))]
+                if not slots and left:  # 還是讀不到費用：從右到左逐一試
+                    ready = [{"cost": None, "x": round(0.96 - 0.045 * i, 3)} for i in range(12)]
+                if ready:
+                    usable = [s for s in ready if all(abs(s["x"] - x) > 0.02 for x in empty)]
+                    if not usable:
+                        empty.clear()  # 全部試過一輪，等一下再重來
+                        self.stop.wait(1.5 if self.delay else 0)
+                    ready = usable
                 if missing == 0 and ready and left != 0:
                     if use_pause and not stopped:
                         began = time.time()
@@ -1503,6 +1524,9 @@ class Agent:
                             deployed.append({"zone": zone, "to": done["to"]})
                             self.note(items, f"部署到{ZONES[zone]}", reason, "成功")
                             alarm = False
+                            empty.clear()
+                        else:
+                            empty.append(ready[slot]["x"])  # 這張卡拿不起來或放不下，先換別張
                 resume()
                 if not sped and self.cfg.get("fast", True) and len(deployed) >= 3 and not alarm:
                     self.win.press(KEYS["F"])  # 先站穩再加速
@@ -1551,6 +1575,10 @@ class Agent:
             def pick(held):
                 options = self.find_tiles(held)
                 self.keep_shot(held, "hold")
+                if options:
+                    self.green_seen = True
+                elif self.green_seen:
+                    return None
                 if not options:  # 看不出綠色格子：用學過的位置，再不行就從藍門附近試起
                     middle = doors.get("blue") or [0.5, 0.45]
                     options = [t["to"] for t in tiles] or [
