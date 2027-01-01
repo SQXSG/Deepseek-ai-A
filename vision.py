@@ -324,3 +324,29 @@ def classify(image, items):
         else:
             it["kind"] = "text"
     return items
+
+
+def skill_slots(image, left, y):
+    """編隊卡片上的技能。left、y 是幹員名字的左緣與中心（像素）。
+
+    回傳 [{"n": 第幾技能, "pos": 比例座標, "on": 是否選中}]，只列出可以使用的技能。"""
+    import numpy as np
+    rgb = np.asarray(image.convert("RGB"))
+    height, width = rgb.shape[:2]
+    sx, sy = width / 1920, height / 1079
+
+    def part(x0, y0, x1, y1):
+        return rgb[max(0, int(y0)):max(0, int(y1)), max(0, int(x0)):max(0, int(x1))]
+    out = []
+    for k in range(3):
+        cx, cy = left + (77 * k - 19) * sx, y - 54 * sy
+        tag = part(cx - 38 * sx, cy - 42 * sy, cx - 25 * sx, cy - 27 * sy)  # 左上角的技能等級小黑框
+        bar = part(cx - 28 * sx, cy + 33 * sy, cx + 28 * sx, cy + 36 * sy)  # 選中時下方的白色橫條
+        if not tag.size or not bar.size:
+            continue
+        light = tag.max(axis=2)
+        if not ((light < 70).mean() > 0.58 and 0.06 < (light > 170).mean() < 0.4):
+            continue  # 上鎖或沒有這個技能
+        out.append({"n": k + 1, "pos": [round(cx / width, 4), round(cy / height, 4)],
+                    "on": bool((bar.min(axis=2) > 215).mean() > 0.7)})
+    return out

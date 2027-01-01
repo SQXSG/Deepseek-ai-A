@@ -173,6 +173,7 @@ footer{padding-top:24px;padding-bottom:48px;color:var(--muted)}
   <details><summary>我用的是模擬器，或視窗標題不同</summary><p>先按一次「儲存設定」，再按 Win + R，輸入 <code>notepad %LOCALAPPDATA%\Fatfish\config.json</code>，把 <code>window_titles</code> 改成和視窗標題完全相同的文字，然後重新啟動。</p></details>
   <details><summary>顯示連不上 Ollama</summary><p>按 Ollama 旁邊的「啟動」，等燈變綠後再試一次。</p></details>
   <details><summary>暫存檔放在哪裡</summary><p>按大肥魚下方的「打開資料夾」就能看到。暫存會自動清除，也可以按「清除暫存」。設定、學習內容和備份都不會刪除。</p></details>
+  <details><summary>出現 Ollama 錯誤 500</summary><p>多半是記憶體不夠，模型載入失敗。大肥魚會顯示原因，自動重試並減輕負擔。如果一直出現，先關掉瀏覽器分頁、直播或其他程式，或把模型改成 <code>deepseek-r1:8b</code>。</p></details>
   <details><summary>反應太慢</summary><p>模型大於可用的記憶體時會特別慢。例如可用 9 GB 時，14b 就很勉強。可以改用較小的模型，例如把「模型」改成 <code>deepseek-r1:8b</code>，按「儲存設定」，再按「下載」。速度會變快，但判斷可能變差。</p></details>
 </section>
 

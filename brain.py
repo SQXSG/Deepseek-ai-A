@@ -8,7 +8,7 @@ import time
 from http.client import HTTPConnection, HTTPException
 
 from vision import (card_levels, card_rank, classify, dim_flags, find_back, find_doors, find_icons, green_tiles, motion_near, moved,
-                    start_ready)
+                    place_name, skill_slots, start_ready)
 from zh import simple
 
 OLLAMA = ("127.0.0.1", 11434)
@@ -51,6 +51,7 @@ STOP_WORDS = ["储值", "充值", "支付", "付款", "至纯源石"]
 BLOCK_WORDS = ["采购中心", "寻访", "组合包", "账号", "登出", "删除", "提取", "取款"]
 # 只是查看資料或進入編輯的按鈕，按了不會前進（必須完全相同才算）
 MENU_WORDS = {"编队", "快捷编队", "编队上限", "干员", "收藏品", "钱盒", "敌方情报", "地图", "目标生命值", "指挥等级"}
+ENTER_SPOT = [0.924, 0.46]  # 初始招募完成後，右側「安全第一・由此進入」
 GO_SPOT, START_SPOT = [0.912, 0.8], [0.86, 0.94]  # 「前往出發」與「開始行動」的位置
 GIVE_UP_WORDS = ["放弃探索", "放弃本次", "放弃行动"]
 
@@ -60,6 +61,13 @@ TIPS = {
         "電弧（畫面文字「电弧」）是六星輔助，在界園有專屬加成：招募希望消耗較低、召喚物更強、每到新的一層再增強。"
         "優先選有輔助招募券的組合或獎勵，再用輔助券招募電弧。自己的電弧練度不足時，可從助戰選滿練的電弧。"
         "「特勤分队」會自帶電弧，選了它就不必再用助戰抓電弧，可把助戰留給主力輸出。"),
+}
+# 幹員技能的已查證資料與平常的選擇；其他幹員由 DeepSeek 依常識與過去成績判斷
+SKILLS = {
+    "电弧": {"usual": 2, "about": {
+        1: "律動線：自身與召喚物防禦提升並獲得屏障，召喚物放近戰位。適合需要擋人、怕守不住時",
+        2: "環形鱗地：自身與召喚物攻擊提升，召喚物持續向前方發射更多、更遠的子彈，放近戰位。平常首選，適合敵人沿直線走的地圖",
+        3: "手牽手：攻擊大幅提升，使敵人停頓、減速並更怕法術，召喚物放遠程位。需要精英化 2，適合有高台、敵人血厚時"}},
 }
 STARS = {"歲的界園志異": {"name": "电弧", "class": "辅助", "squad": "特勤分队"}}
 NODES = ["紧急作战", "作战", "不期而遇", "诡意行商", "安全的角落", "幕间余兴", "古堡馈赠", "得偿所愿",
@@ -121,6 +129,18 @@ DEPLOY_SCHEMA = {
                    "zone": {"type": "string", "enum": ["door", "front", "rear", "skill", "wait"]}},
     "required": ["reason", "slot", "zone"],
 }
+PREP_SYSTEM = """你在《明日方舟》集成戰略，準備出戰，要為隊伍選技能。
+map 是剛才看過的演示地圖與關卡說明，那只是示意圖，不能操作。team 是隊員、可用技能、目前選的技能與資料。
+想想每個技能在這張地圖的作用：要擋住路線、遠程輸出、減速還是治療；敵人路線長短、紅門離藍門多遠。
+- facts 是已查證的資料，usual 是平常的首選；沒有特別理由就用平常的首選
+- history 是過去的成績，只試過一次的不可靠
+- 不熟悉的幹員就維持 now，不要亂改或編造技能效果
+skills 依 team 的順序，填每位要用第幾技能。reason 用繁體中文，60 字以內，說明技能在這張地圖的作用。"""
+PREP_SCHEMA = {
+    "type": "object",
+    "properties": {"reason": {"type": "string"}, "skills": {"type": "array", "items": {"type": "integer"}}},
+    "required": ["reason", "skills"],
+}
 RECRUIT_SYSTEM = """你在《明日方舟》集成戰略選擇要招募的幹員。cards 是希望足夠的人選。
 - 練度最重要：精英化與等級越高越強。精英 0、等級 1 代表沒練過，幾乎沒有戰力，除非別無選擇不要選
 - 練度相近時，再看星級、希望消耗，以及隊伍還缺什麼
@@ -142,6 +162,10 @@ METHOD_SCHEMA = {
 
 class Handback(Exception):
     """停止操作，把控制權還給玩家。"""
+
+
+class ModelTrouble(Handback):
+    """Ollama 執行失敗，例如記憶體不足。"""
 
 
 class TooSlow(ValueError):
@@ -177,7 +201,12 @@ def _receive(link, body, lines):
                      {"Content-Type": "application/json", "Connection": "close"})
         reply = link.getresponse()
         if reply.status != 200:
-            lines.put(("status", reply.status))
+            raw = reply.read(4000).decode("utf-8", "replace")
+            try:
+                raw = str(json.loads(raw).get("error", raw))
+            except (ValueError, AttributeError):
+                pass
+            lines.put(("status", (reply.status, raw.strip())))
             return
         for line in reply:
             if line.strip():
@@ -214,11 +243,70 @@ def fit(data, budget, order):
     return text
 
 
+class Relief:
+    """Ollama 記憶體不足時逐步減輕負擔，直到這次程式關閉。"""
+    ctx = None    # 縮短後的記憶長度
+    layers = None  # 放在顯示卡的層數；None 由 Ollama 決定
+    fails = 0
+
+
+def real_ctx(ctx):
+    return min(ctx, Relief.ctx) if Relief.ctx else ctx
+
+
+def explain(code, message):
+    """把 Ollama 的錯誤說成看得懂的原因。"""
+    low = message.lower()
+    if "system memory" in low or "requires more" in low:
+        why = "電腦記憶體（RAM）不足，模型載入不了"
+    elif "cuda" in low or "vram" in low or "gpu" in low:
+        why = "顯示卡記憶體不足或顯示卡出錯"
+    elif "memory" in low or "alloc" in low:
+        why = "記憶體不足"
+    elif "terminated" in low or "exit status" in low or "runner" in low or "eof" in low:
+        why = "模型程式中途當掉，通常是記憶體不足"
+    elif "busy" in low or "queue" in low or code == 503:
+        why = "Ollama 正在忙"
+    else:
+        why = "Ollama 執行失敗"
+    return f"{why}（{code}：{message[:160] or '沒有說明'}）"
+
+
+def unload(model):
+    """請 Ollama 釋放模型占用的記憶體。"""
+    link = HTTPConnection(*OLLAMA, timeout=10)
+    try:
+        link.request("POST", "/api/generate", json.dumps({"model": model, "keep_alive": 0}).encode("utf-8"),
+                     {"Content-Type": "application/json"})
+        link.getresponse().read()
+    except (OSError, HTTPException):
+        pass
+    finally:
+        link.close()
+
+
+def ease(model, message):
+    """第一次失敗先重試；再失敗就卸載模型並減輕負擔。回傳做了什麼。"""
+    Relief.fails += 1
+    if Relief.fails % 2:
+        return "稍等後重試"
+    unload(model)
+    low = message.lower()
+    if "cuda" in low or "vram" in low:
+        Relief.layers = 24 if Relief.layers is None else max(0, Relief.layers - 12)
+        return f"改成只用顯示卡跑 {Relief.layers} 層，其他交給 CPU"
+    if Relief.ctx is None:
+        Relief.ctx = 3072
+        return "已釋放模型，記憶長度暫時縮短為 3072"
+    return "已釋放模型，重新載入"
+
+
 def ask_ollama(model, system, user, schema, on_text=None, cancel=None, ctx=4096):
     """詢問本機模型。cancel 被設定時立刻中斷，不等模型說完。"""
     body = {"model": model, "stream": True, "think": False, "format": schema,
             # 作戰時限制長度，避免想太久；模型留在記憶體 30 分鐘，不必重新載入
-            "options": {"temperature": 0.1, "num_ctx": ctx,
+            "options": {"temperature": 0.1, "num_ctx": real_ctx(ctx),
+                        **({} if Relief.layers is None else {"num_gpu": Relief.layers}),
                         "num_predict": 120 if schema in (DEPLOY_SCHEMA, RECRUIT_SCHEMA) else 600},
             "keep_alive": "30m",
             "messages": [{"role": "system", "content": system},
@@ -251,16 +339,18 @@ def ask_ollama(model, system, user, schema, on_text=None, cancel=None, ctx=4096)
                 if kind == "lost":
                     raise Handback("連不上 Ollama，請確認它已開啟")
                 if kind == "status":
-                    if value == 404:
+                    code, message = value
+                    if code == 404:
                         raise Finished(f"找不到模型 {model}，請先下載")
-                    if "think" not in body:
-                        raise Handback(f"Ollama 錯誤 {value}")
-                    del body["think"]  # 有些模型不支援這個選項
-                    retry = True
-                    break
+                    if code == 400 and "think" in message.lower() and "think" in body:
+                        del body["think"]  # 有些模型不支援這個選項
+                        retry = True
+                        break
+                    raise ModelTrouble(f"{explain(code, message)}。{ease(model, message)}")
                 part = json.loads(value)
                 if "error" in part:
-                    raise Handback(f"Ollama 錯誤：{part['error']}")
+                    raise ModelTrouble(f"{explain(500, str(part['error']))}。{ease(model, str(part['error']))}")
+                Relief.fails = 0
                 text += part.get("message", {}).get("content", "")
                 if on_text:
                     on_text(partial_reason(text))
@@ -675,7 +765,7 @@ class Agent:
                  back=find_back, ready=start_ready, doors=find_doors, tiles=green_tiles,
                  motion=motion_near, keep_shot=lambda image, name: None,
                  dims=dim_flags, show=lambda image, items, mark: None,
-                 rank=card_rank, levels=card_levels, scan=None, sort=classify, peek=lambda: None):
+                 rank=card_rank, levels=card_levels, scan=None, sort=classify, peek=lambda: None, slots=skill_slots):
         self.win, self.read, self.ask, self.cfg = win, read, ask, cfg
         self.lessons, self.formulas, self.stop = lessons, formulas, stop
         self.say, self.think, self.delay = say, think, delay
@@ -687,7 +777,9 @@ class Agent:
         # scan 只重讀變化處；peek 是背景最新的截圖；sort 分辨按鈕、資訊與說明
         self.scan = scan or (lambda image, full=False, hud=False: self.read(image))
         self.sort, self.peek, self.rechecks = sort, peek, 0
-        self.ctx = cfg.get("num_ctx") or 4096
+        self.full_ctx = cfg.get("num_ctx") or 4096
+        self.scouted, self.map_info, self.prepared = None, {}, False  # 出戰前：看過的關卡、地圖資訊、技能是否選好
+        self.slots = slots
         self.dims, self.show, self.mark = dims, show, None  # 灰暗判斷；給玩家看的畫面；上次點的位置
         self.latest, self.votes, self.sig, self.battle_score = None, [], [], 0
         self.tireless, self.trouble, self.units, self.shift = True, 0, [], [0.0, 0.0]
@@ -749,6 +841,10 @@ class Agent:
         if self.stop.is_set():
             raise Finished("玩家停止")
 
+    @property
+    def ctx(self):
+        return real_ctx(self.full_ctx)
+
     def check_time(self):
         """玩家設定的最高思考時間。戰鬥中不檢查，打完那場才停。"""
         if self.deadline and time.time() > self.deadline:
@@ -760,8 +856,10 @@ class Agent:
         self.say(f"遇到困難（{reason}），換個方法繼續")
         self.dead, self.counts, self.used, self.trail, self.banned = set(), {}, set(), [], {}
         self.stuck = self.rescues = self.asked_here = self.quiet = self.spins = 0
-        self.go_back = True
+        self.go_back = "（5" not in reason and "Ollama" not in reason  # 模型的問題和畫面無關，不必返回
         rest = min(2 * self.trouble, 20) if self.delay else 0
+        if self.trouble == 6 and not self.go_back:
+            self.say("模型一直載入失敗。建議關掉其他程式，或把模型改成 deepseek-r1:8b")
         if reason.startswith("畫面出現"):
             self.think("這是付款相關的畫面，我不會點，先關掉它")
             if self.win.is_front() and not self.busy():
@@ -859,8 +957,16 @@ class Agent:
             self.think(why)
             self.perform({"pos": pos}, None)
             return None, f"點擊「{name}」", why, "", {"pos": pos, "rule": rule}
+        if has(items, "初始招募") and self.recruit_done(items):
+            self.got_star = True  # 已經招募過，不要再點幹員卡片
+            step = press("三張招募券都用完了，從右邊進入關卡", "由此進入", ENTER_SPOT, "enter")
+            if step:
+                return step
         if has(items, "编队上限") or has(items, "快捷编队"):
             if has(items, "开始行动") or self.start_ready(self.image):
+                if not self.prepared:
+                    self.prepared = True
+                    self.prepare_skills(items)
                 step = press("隊伍準備好了，開始行動", "開始行動", START_SPOT, "start")
             else:
                 step = self.back_step(items, "這裡只是編輯隊伍，不能出戰，返回上一步")
@@ -872,8 +978,135 @@ class Agent:
             if step:
                 return step
         if self.on_map(items) and any(has(items, w) for w in ("敌方情报", "READYTO", "前往出发")):
-            return press("已經選好關卡，前往出發", "前往出發", GO_SPOT, "go")
+            stage = sorted(simple(i["text"]) for i in items if i["x"] > self.image.size[0] * 0.66
+                           and i["y"] < self.image.size[1] * 0.5)
+            if self.scouted is None or similar(stage, self.scouted) < 0.7:
+                self.scouted, self.prepared = stage, False
+                self.scout(items)
+            return press("看過地圖了，前往出發", "前往出發", GO_SPOT, "go")
         return None
+
+    @staticmethod
+    def recruit_done(items):
+        """初始招募頁面：招募券都變成幹員卡，右側出現入口。"""
+        if any(simple(i["text"]).endswith("招募券") or simple(i["text"]) in ("招募", "继续招募") for i in items):
+            return False
+        words = [simple(i["text"]).upper() for i in items]
+        cards = sum("OPERATOR" in w for w in words)
+        return cards >= 3 or any(k in w for w in words for k in ("由此", "安全第一", "TICKET", "CRAVE"))
+
+    def scout(self, items):
+        """出發前打開演示地圖，記下藍門與紅門的位置，再點空白處退出。"""
+        size, panel = self.image.size, self.image
+        side = [i for i in items if i["x"] > size[0] * 0.66]
+        notes = [i["text"] for i in side if len(i["text"]) >= 6 and i["y"] < size[1] * 0.5]
+        names = [i["text"] for i in side if 2 <= len(i["text"]) < 8 and i["y"] < size[1] * 0.37]
+        self.map_info = {"stage": names, "notes": notes[:5]}
+        button = next((i for i in items if simple(i["text"]) == "地图" and i["y"] < size[1] * 0.7), None)
+        if not button:
+            return
+        before = self.thumb(panel)
+        self.think("先看一下地圖，這是演示用的，只看不操作")
+        self.perform({"pos": [round(button["x"] / size[0] + 0.03, 3), round(button["y"] / size[1] + 0.045, 3)]}, None)
+        self.settle(3)
+        self.look(full=True)
+        if gap(before, self.thumb(self.image)) < 4:
+            self.say("地圖沒有打開，直接出發")
+            return
+        self.keep_shot(self.image, "map")
+        doors = self.find_doors(self.image)
+        blue, red = doors.get("blue"), doors.get("red")
+        for key, door in (("藍門", blue), ("紅門", red)):
+            if door:
+                self.map_info[key] = place_name(door[0] * size[0], door[1] * size[1], size)
+        if blue and red:
+            far = ((blue[0] - red[0]) ** 2 + ((blue[1] - red[1]) * 0.56) ** 2) ** 0.5
+            self.map_info["紅門到藍門"] = "很近" if far < 0.25 else "中等" if far < 0.5 else "很遠"
+        self.say("看過演示地圖：" + ("、".join(f"{k}{v}" for k, v in self.map_info.items() if k not in ("stage", "notes"))
+                                or "看不出藍門和紅門的位置"))
+        for pos in ([0.5, 0.04], [0.06, 0.55], [0.5, 0.95]):  # 點空白處退出
+            self.think("地圖看完了，點空白處退出")
+            self.perform({"pos": pos}, None)
+            self.settle(3)
+            if gap(before, self.thumb(self.win.capture())) < 4:
+                return
+        self.say("地圖還沒關掉，等一下再處理")
+
+    def read_team(self, items):
+        """讀出編隊中的幹員與技能。"""
+        size, team = self.image.size, []
+        for it in items:
+            text = simple(it["text"])
+            if not (0.12 < it["y"] / size[1] < 0.9 and 1 < len(text) <= 8) or text in MENU_WORDS or text.isascii():
+                continue
+            skills = self.slots(self.image, it["x"] - it.get("w", 0) / 2, it["y"])
+            if any(s["on"] for s in skills):
+                team.append({"name": it["text"], "skills": skills})
+        return team
+
+    def prepare_skills(self, items):
+        """出戰前思考每位幹員的技能在這張地圖的作用，需要時更換。"""
+        team = self.read_team(items)
+        choices = [m for m in team if len(m["skills"]) > 1]
+        if not choices:
+            self.say("沒有可以更換的技能" if team else "沒有讀到編隊中的技能，直接開始")
+            return
+        stats = self.plays.of(self.theme, self.mode)["stats"].get("技能", {})
+        rows = []
+        for m in choices:
+            name = simple(m["name"])
+            known = SKILLS.get(name, {})
+            m["now"] = next(s["n"] for s in m["skills"] if s["on"])
+            usual = known.get("usual")
+            m["want"] = usual if any(s["n"] == usual for s in m["skills"]) else m["now"]
+            past = {f"第{s['n']}技能": f"平均 {c['sum'] / c['n']:.1f}，{c['n']} 次" for s in m["skills"]
+                    if (c := stats.get(f"{name}{s['n']}技能"))}
+            rows.append({"name": m["name"], "can_use": [s["n"] for s in m["skills"]], "now": m["now"],
+                         **({"usual": usual, "facts": {f"第{k}技能": v for k, v in known["about"].items()
+                                                       if any(s["n"] == k for s in m["skills"])}} if known else {}),
+                         **({"history": past} if past else {})})
+        prompt = fit({"map": self.map_info, "team": rows, "all_members": [m["name"] for m in team],
+                      "note": self.cfg.get("goal", "")[:100],
+                      "player_votes": self.formulas.advice(self.theme, "ui", self.sig, 3)},
+                     self.ctx - 700 - tokens(PREP_SYSTEM), ("player_votes", "all_members"))
+        self.think("看隊伍的技能適不適合這張地圖，思考中…")
+
+        def live(text):
+            self.consider("ui", text)
+            if text:
+                self.think("選技能：" + text)
+        live.limit, live.busy = 60, self.busy
+        try:
+            reply = self.ask(self.cfg["model"], PREP_SYSTEM, prompt, PREP_SCHEMA, live)
+            for m, n in zip(choices, reply["skills"]):
+                if any(s["n"] == int(n) for s in m["skills"]):
+                    m["want"] = int(n)
+            self.say(f"選技能：{str(reply.get('reason', ''))[:80]}")
+        except (UserBusy, Finished):
+            self.prepared = False  # 回來後再想一次
+            raise
+        except (ValueError, KeyError, TypeError, Handback):
+            self.say("沒有想出結果，用平常的技能")
+        for m in choices:
+            self.switch_skill(m)
+            self.route.append(["技能", f"{simple(m['name'])}{m['want']}技能"])
+
+    def switch_skill(self, member):
+        """點選技能圖示，並確認真的換過去。"""
+        if member["want"] == member["now"]:
+            return
+        slot = next(s for s in member["skills"] if s["n"] == member["want"])
+        for _ in range(2):
+            self.think(f"{member['name']}改用第 {member['want']} 技能")
+            self.perform({"pos": slot["pos"]}, None)
+            self.stop.wait(0.5 if self.delay else 0)
+            for m in self.read_team(self.look(full=True)):
+                if simple(m["name"]) == simple(member["name"]) and any(
+                        s["on"] and s["n"] == member["want"] for s in m["skills"]):
+                    self.say(f"{member['name']}已改用第 {member['want']} 技能")
+                    return
+        self.say(f"{member['name']}的技能沒有換成功，維持原本的")
+        member["want"] = member["now"]
 
     def allow_again(self, do):
         key = self.key_of(do)
@@ -1219,6 +1452,7 @@ class Agent:
                 self.progress()
                 self.expect_battle = False
                 self.units = []
+                self.scouted, self.prepared = None, False  # 下一場重新看地圖、選技能
                 self.tried = set()
                 continue
             if self.busy():

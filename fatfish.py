@@ -985,7 +985,21 @@ class App:
             return
         self.root.after(300, self.close)
 
+    def warn_memory(self):
+        """Windows 可用的記憶體額度太少時，模型很容易載入失敗。"""
+        import ctypes
+
+        class Status(ctypes.Structure):
+            _fields_ = [("size", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [
+                (n, ctypes.c_ulonglong) for n in ("ram", "ram_free", "page", "page_free", "v", "v_free", "x")]
+        s = Status()
+        s.size = ctypes.sizeof(s)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(s)) and s.page_free < 4 * 2 ** 30:
+            self.write(f"注意：系統只剩 {s.page_free / 2 ** 30:.1f} GB 可用的記憶體額度，模型可能會載入失敗。"
+                       "建議先關掉不用的程式")
+
     def start(self):
+        self.warn_memory()
         self.learn_cancel.set()  # 還在整理上次的經驗就先放棄，優先開始
         self.learn_cancel = threading.Event()
         self.state, self.stop = "running", threading.Event()

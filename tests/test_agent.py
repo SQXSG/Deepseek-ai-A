@@ -63,7 +63,7 @@ def agent(win, replies, mode="auto", formulas=None, stop=None, rescue=0, **kw):
                 stop or threading.Event(), None, lambda t: None, delay=0,
                 **{"thumb": lambda i: "AAAA", "icons": lambda im, items: [], "moving": lambda a, b: True,
                    "dims": lambda im, items: [bool(i.get("grey")) for i in items], "sort": lambda im, items: items,
-                   "back": lambda im: None, "ready": lambda im: False, **kw})
+                   "slots": lambda im, left, y: [], "back": lambda im: None, "ready": lambda im: False, **kw})
     a.asked = asked
     a.rescue_limit = rescue
     a.tireless = False  # 預設遇到困難就回報，方便檢查；持續思考另外測
@@ -528,7 +528,7 @@ go, start, back = ("pos", .912, .8), ("pos", .86, .94), ("pos", .085, .043)
 w = Win({"edit": team, "map": board, "team": team + [it("開始行動", 1612, 1012)], "n": END},
         lambda n, d: {("edit", back): "map", ("map", go): "team", ("team", start): "n"}.get((n, d), n), "edit")
 a = agent(w, [], back=lambda im: [.085, .043])
-assert "充值" in a.run() and w.did == [back, go, start] and a.nodes == 1, w.did
+assert "充值" in a.run() and [d for d in w.did if d[1] <= 1] == [back, go, start] and a.nodes == 1, w.did
 # 「開始行動」是美術字，讀不到時用右下角的橘色判斷
 w = Win({"team": team, "n": END}, lambda n, d: "n" if d == start else n, "team")
 assert "充值" in agent(w, [], back=lambda im: [.085, .043], ready=lambda im: True).run() and w.did == [start]
@@ -1044,6 +1044,151 @@ assert not (box / "update/Fatfish-Setup.exe").exists() and 0 < (box / "runs.json
 cache.clean(box, True)
 assert sorted(str(x.relative_to(box)) for x in box.rglob("*") if x.is_file()) == sorted(
     ["config.json", "formulas.json", "plays.json", "lessons.json", str(Path("backup/formulas.json"))])
+
+# 初始招募完成：不再點電弧，改點右側入口
+done_page = [it("目標生命值", 290, 28), it("初始招募", 1003, 48), it("OPERATOR", 348, 281), it("OPERATOR", 738, 281),
+             it("OPERATOR", 1128, 281), it("阿米婭", 376, 722), it("電弧", 748, 722), it("桑葚", 1138, 722), it("TICKET", 1776, 733)]
+enter = ("pos", .924, .46)
+w = Page({"d": done_page, "n": END}, lambda n, d: "n" if d == enter else n, "d")
+assert "充值" in agent(w, []).run() and w.did == [enter], w.did
+assert not b.Agent.recruit_done(voucher("grey", "go", None) + [it("OPERATOR", 1, 1)])  # 還有券就不進入
+
+# 出戰前：看演示地圖 → 點空白處退出 → 出發 → 依地圖選技能 → 開始行動
+front = [it("目標生命值", 290, 28), it("作戰", 1521, 299), it("正經生意", 1576, 339), it("場地中有阻擋敵人的城防路障", 1458, 473),
+         it("敵方情報", 1361, 553), it("地圖", 1534, 552), it("編隊", 1677, 1048)]
+pair = [it("快捷編隊", 1550, 52), it("編隊上限", 196, 1032), it("開始行動", 1612, 1012), it("電弧", 471, 346), it("桑葚", 471, 679)]
+
+
+class Camp(Win):
+    skill = 1
+
+    def capture(self):
+        im = Big(self.screens[self.now])
+        im.name = self.now
+        return im
+
+    def act(self, what):
+        if self.now == "team" and what == ("pos", .2, .27):
+            self.skill = 2
+            self.did.append("skill2")
+            return
+        super().act(what)
+
+
+spots_ = {("front", ("pos", round(1534 / 1919 + .03, 3), round(552 / 1079 + .045, 3))): "map", ("map", ("pos", .5, .04)): "front",
+          ("front", ("pos", .912, .8)): "team", ("team", ("pos", .86, .94)): "n"}
+
+
+def camp(ask):
+    w = Camp({"front": front, "map": [it("演示", 900, 500)], "team": pair, "n": END},
+             lambda n, d: spots_.get((n, d), n), "front")
+
+    def slots(im, left, y):
+        if y == 346:
+            return [{"n": 1, "pos": [.1, .27], "on": w.skill == 1}, {"n": 2, "pos": [.2, .27], "on": w.skill == 2}]
+        return [{"n": 1, "pos": [.1, .6], "on": True}] if y == 679 else []
+    a = agent(w, [], slots=slots, doors=lambda im: {"blue": [.2, .5], "red": [.9, .5]})
+    a.thumb = lambda im: bright if getattr(im, "name", "") == "map" else dark
+    a.ask, a.said = ask, []
+    a.say = a.said.append
+    assert "充值" in a.run(), (w.did, a.said)
+    return w, a
+
+
+told = []
+w, a = camp(lambda m, s, u, c, live=None: told.append(b.json.loads(u)) or {"reason": "直線路線適合子彈", "skills": [2]})
+assert [d for d in w.did if d != "skill2"] == [k[1] for k in spots_], w.did
+assert w.did.index("skill2") == 3, w.did  # 先看地圖、出發，選好技能才開始行動
+assert told[0]["map"]["紅門到藍門"] == "很遠" and told[0]["map"]["藍門"] == "左側" and "城防路障" in str(told[0]["map"]["notes"])
+assert told[0]["team"] == [{"name": "電弧", "can_use": [1, 2], "now": 1, "usual": 2, "facts": told[0]["team"][0]["facts"]}]
+assert ["技能", "电弧2技能"] in a.route
+w, a = camp(lambda *x: {"reason": "需要擋人", "skills": [1]})  # DeepSeek 可以依地圖改選
+assert "skill2" not in w.did
+
+
+def broken(*x):
+    raise b.ModelTrouble("電腦記憶體不足（500：x）")
+
+
+w, a = camp(broken)  # 模型出錯時用平常的 2 技能，不會卡住
+assert "skill2" in w.did
+
+# 技能圖示的辨識：1 可用未選、2 選中、3 上鎖
+im = P.new("RGB", (1920, 1079), (200, 200, 200))
+d = ImageDraw.Draw(im)
+for k in range(3):
+    cx, cy = 430 + 77 * k, 292
+    d.rectangle((cx - 40, cy - 45, cx - 24, cy - 26), fill=(30, 30, 30))
+    if k < 2:
+        d.rectangle((cx - 34, cy - 38, cx - 31, cy - 30), fill="white")
+    if k == 1:
+        d.rectangle((cx - 35, cy + 32, cx + 35, cy + 37), fill="white")
+got = vision.skill_slots(im, 449, 346)
+assert [(s["n"], s["on"]) for s in got] == [(1, False), (2, True)], got
+
+# Ollama 500：讀出真正原因、先重試、再釋放並減輕負擔；只有模型不支援 think 時才拿掉它
+import http.server
+hits = []
+
+
+class Sick(http.server.BaseHTTPRequestHandler):
+    plan = []
+
+    def do_POST(self):
+        body = b.json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        hits.append((self.path, body))
+        code, text = Sick.plan.pop(0) if self.path == "/api/chat" else (200, "{}")
+        self.send_response(code)
+        self.end_headers()
+        self.wfile.write(text.encode() + b"\n")
+
+    def log_message(self, *args):
+        pass
+
+
+sick = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Sick)
+threading.Thread(target=sick.serve_forever, daemon=True).start()
+b.OLLAMA = sick.server_address
+ram = (500, '{"error":"model requires more system memory (9.5 GiB) than is available (3.1 GiB)"}')
+fine = (200, '{"message":{"content":"{\\"reason\\":\\"好\\"}"}}')
+
+
+def attempt():
+    try:
+        return b.ask_ollama("m", "s", "u", {})
+    except b.ModelTrouble as e:
+        return str(e)
+
+
+Sick.plan = [ram, ram, fine]
+one_, two_, three_ = attempt(), attempt(), attempt()
+assert "RAM" in one_ and "9.5 GiB" in one_ and "重試" in one_, one_
+assert "3072" in two_ and ("/api/generate", {"model": "m", "keep_alive": 0}) in hits, two_
+assert three_ == {"reason": "好"} and [h[1]["options"]["num_ctx"] for h in hits if h[0] == "/api/chat"] == [4096, 4096, 3072]
+assert all("think" in h[1] for h in hits if h[0] == "/api/chat")
+Sick.plan = [(500, '{"error":"llama runner process has terminated: CUDA error: out of memory"}')] * 2 + [fine]
+assert "顯示卡" in attempt() and "24 層" in attempt() and attempt() and hits[-1][1]["options"]["num_gpu"] == 24
+Sick.plan = [(400, '{"error":"\\"m\\" does not support thinking"}'), fine]
+assert attempt() == {"reason": "好"} and "think" not in hits[-1][1]
+assert agent(Win(Q, None, "q"), []).ctx == 3072  # 題目也跟著縮短
+b.Relief.ctx = b.Relief.layers = None
+b.Relief.fails = 0
+# 模型出錯時會繼續嘗試，不會停下，也不會亂按返回
+halt, bad = threading.Event(), {"n": 0}
+
+
+def sickly(*x):
+    bad["n"] += 1
+    if bad["n"] > 8:
+        halt.set()
+    raise b.ModelTrouble("電腦記憶體（RAM）不足（500：x）。稍等後重試")
+
+
+w = Win(Q, lambda n, d: n, "q")
+a = agent(w, [], stop=halt, rescue=8, back=lambda im: [.085, .043])
+a.ask, a.tireless, a.said = sickly, True, []
+a.say = a.said.append
+assert a.run() == "玩家停止" and not w.did and any("8b" in t for t in a.said), (w.did, a.said)
 
 # 玩家操作時待機，停手後才接手；待機時可以學習
 hands = [True] * 6
