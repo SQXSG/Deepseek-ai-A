@@ -174,7 +174,7 @@ try:
     assert pump(player.attach, 10)
     app.user.last = 0
     for key in ("L", "K"):
-        player.press(ord(key))  # K 在 2 秒內，不算
+        threading.Thread(target=player.press, args=(ord(key),)).start()  # K 在 2 秒內，不算
         pump(lambda: False, 0.4)
     votes = lambda: app.formulas.of(app.cfg["theme"]).get("votes", [])
     assert pump(votes, 30) and [v["good"] for v in votes()] == [False], votes()
