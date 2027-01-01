@@ -7,7 +7,7 @@ import threading
 import time
 from http.client import HTTPConnection, HTTPException
 
-from vision import (find_back, find_doors, find_icons, green_tiles, motion_near, moved,
+from vision import (dim_flags, find_back, find_doors, find_icons, green_tiles, motion_near, moved,
                     start_ready)
 from zh import simple
 
@@ -67,6 +67,8 @@ SYSTEM = """你是《明日方舟》集成戰略的操作代理，正在控制�
 - blank：點擊空白處，target 留空。用在獲得幹員、獎勵展示或劇情這類看完就繼續的畫面
 - wait：等待畫面變化，target 留空
 - handback：交還給玩家，target 填原因
+標示（灰暗）的文字，遊戲通常用來表示現在不能按；dim_record 是過去點灰暗文字的結果，請參考它學習。
+優先選沒有標示灰暗的。player_votes 是玩家對你先前動作的評價，錯的不要再做。
 clickable 裡的「圖示」是沒有文字的按鈕，確認用的 ✓ 通常在說明文字下方。
 點過沒反應的地方會從 clickable 移除；feedback 有內容時，一定要改點其他地方。
 規則：只進行 theme 指定的主題，依照 goal 行動。只根據提供的文字判斷，不可編造。
@@ -329,6 +331,17 @@ def hope_left(items, size):
     return None
 
 
+def clean(do):
+    """只留下動作本身，用來比對與儲存。"""
+    return {k: do[k] for k in ("text", "pos", "key") if k in do}
+
+
+def same_action(a, b):
+    if "pos" in a and "pos" in b:
+        return abs(a["pos"][0] - b["pos"][0]) + abs(a["pos"][1] - b["pos"][1]) < 0.03
+    return clean(a) == clean(b)
+
+
 class Formulas:
     """把有效的操作存成「畫面 → 動作」，下次不必再問模型。"""
 
@@ -373,6 +386,42 @@ class Formulas:
         steps.append({"mode": mode, "sig": sig, "last": last, "do": do, "ok": 1, "bad": 0})
         if len(steps) > 400:
             steps.remove(min(steps[:-50], key=lambda s: s["ok"] - s["bad"]))
+
+    def judge(self, theme, latest, good):
+        """玩家的正讚或倒讚：正讚立刻變成可信的公式，倒讚以後不再這樣做。"""
+        data = self.of(theme)
+        if "battle" in latest:
+            if not good:
+                data.setdefault("avoid", []).append({"map": latest["battle"], "to": latest["spot"]})
+                data["avoid"] = data["avoid"][-60:]
+            return
+        sig, do, last = latest["sig"], clean(latest["do"]), latest["last"]
+        votes = [v for v in data.get("votes", [])
+                 if not (same_action(v["do"], do) and similar(v["sig"], sig) >= 0.75)]
+        data["votes"] = (votes + [{"sig": sig, "do": do, "good": good, "did": latest["did"]}])[-200:]
+        for step in data["steps"]:
+            if same_action(step["do"], do) and similar(step["sig"], sig) >= 0.75:
+                if good:
+                    step["bad"] = 0
+                else:
+                    step["bad"] += step["ok"] + 2
+        if good and not latest["rule"]:
+            self.learn(theme, "watch", sig, last, do)
+            for step in data["steps"]:
+                if step["mode"] == "watch" and step["do"] == do and similar(step["sig"], sig) >= 0.85:
+                    step["ok"] += 2
+
+    def disliked(self, theme, sig, do):
+        return any(not v["good"] and same_action(v["do"], do) and similar(v["sig"], sig) >= 0.75
+                   for v in self.of(theme).get("votes", []))
+
+    def dim_record(self, theme, worked=None):
+        """點灰暗文字的經驗：試過幾次、有效幾次。"""
+        record = self.of(theme).setdefault("dim", {"tried": 0, "worked": 0})
+        if worked is not None:
+            record["tried"] += 1
+            record["worked"] += bool(worked)
+        return record
 
     def battle(self, theme, thumb):
         for b in reversed(self.of(theme)["battles"]):
@@ -508,7 +557,8 @@ class Agent:
                  say=print, think=lambda t: None, delay=0.35, thumb=thumbnail, tap=Tap,
                  icons=find_icons, moving=moved, busy=lambda: False,
                  back=find_back, ready=start_ready, doors=find_doors, tiles=green_tiles,
-                 motion=motion_near, keep_shot=lambda image, name: None):
+                 motion=motion_near, keep_shot=lambda image, name: None,
+                 dims=dim_flags, show=lambda image, items, mark: None):
         self.win, self.read, self.ask, self.cfg = win, read, ask, cfg
         self.lessons, self.formulas, self.stop = lessons, formulas, stop
         self.say, self.think, self.delay = say, think, delay
@@ -516,6 +566,8 @@ class Agent:
         self.busy, self.tap, self.voucher = busy, None, ""
         self.find_back, self.start_ready = back, ready
         self.find_doors, self.find_tiles, self.motion = doors, tiles, motion
+        self.dims, self.show, self.mark = dims, show, None  # 灰暗判斷；給玩家看的畫面；上次點的位置
+        self.latest, self.votes, self.sig, self.battle_bad = None, [], [], False
         self.keep_shot, self.expect_battle = keep_shot, False  # 保留戰鬥截圖；剛按下開始行動
         self.quiet, self.go_back = 0, False  # 多少步沒有實際進展；下一步要不要返回
         self.dead, self.counts, self.feedback = set(), {}, ""  # 這個畫面點了沒用的地方
@@ -537,7 +589,26 @@ class Agent:
         self.got_star, self.squad, self.tried = False, "", set()
 
     # 共用
+    def vote(self, good):
+        """玩家按下正讚或倒讚。回傳被評價的動作名稱，沒有動作則回傳空字串。"""
+        latest = self.latest
+        if not latest:
+            return ""
+        self.votes.append((good, latest))
+        return latest["did"]
+
+    def count_votes(self):
+        while self.votes:
+            good, latest = self.votes.pop(0)
+            self.formulas.judge(self.theme, latest, good)
+            if not good and "battle" in latest:
+                self.battle_bad = True
+            self.say(f"玩家{'正讚' if good else '倒讚'}：{latest['did']}")
+            self.log.append({"screen": latest.get("sig", [])[:25], "did": latest["did"],
+                             "reason": "玩家評價", "result": "正確" if good else "錯誤，不要再這樣做"})
+
     def guard(self):
+        self.count_votes()
         if self.stop.is_set():
             raise Handback("玩家停止")
 
@@ -546,6 +617,9 @@ class Agent:
         self.image = self.win.capture()
         items = self.read(self.image)
         self.guard()
+        for it, dim in zip(items, self.dims(self.image, items)):
+            it["dim"] = dim
+        self.show(self.image, items, self.mark)
         screen_check(items)
         return items
 
@@ -567,6 +641,8 @@ class Agent:
 
     def is_dead(self, do):
         key = self.key_of(do)
+        if self.formulas.disliked(self.theme, self.sig, do):
+            return True  # 玩家說過這樣不對
         return key in self.dead or self.banned.get((self.place, key), 0) > self.steps
 
     @staticmethod
@@ -619,7 +695,7 @@ class Agent:
 
     def locate(self, items):
         """認出這是哪一個看過的畫面；沒有文字的畫面都算同一個。"""
-        sig = signature(items)
+        sig = self.sig = signature(items)
         self.quiet += 1
         if self.quiet >= 150:
             raise Handback("試了 150 步都沒有實際進展")
@@ -690,7 +766,7 @@ class Agent:
         if self.rescues > self.rescue_limit:
             raise Handback(reason or "試過各種方法，還是不知道下一步")
         self.say(f"不確定（{reason[:40]}），自己試試看")
-        if self.rescues > 1:
+        if self.rescues > 1 and not has(items, "确认招募"):
             step = self.back_step(items, "不確定下一步，先返回上一步")
             if step:
                 return step
@@ -742,8 +818,13 @@ class Agent:
                 and not (self.mode == "money" and self.deposit_done))
 
     def clickable(self, items):
-        return [it for it in items if not self.blocked(it["text"])
-                and not self.is_dead({"text": simple(it["text"])})]
+        out = [it for it in items if not self.blocked(it["text"])
+               and not self.is_dead({"text": simple(it["text"])})]
+        bright = [it for it in out if not it.get("dim")]
+        record = self.formulas.dim_record(self.theme)
+        if bright and record["tried"] >= 4 and not record["worked"]:
+            return bright  # 學到了：灰暗的按了都沒用
+        return bright + [it for it in out if it.get("dim")]
 
     def icon_choices(self, items):
         """可以嘗試的圖示按鈕，去掉已經試過沒用的。"""
@@ -787,6 +868,7 @@ class Agent:
         except Handback as e:
             return str(e)
         finally:
+            self.count_votes()
             if self.tap:
                 self.tap.close()
 
@@ -930,6 +1012,9 @@ class Agent:
                 continue
             except (ValueError, KeyError, TypeError):
                 did, reason, error, do = "無", "", "回覆格式錯誤", None
+            if do:
+                self.latest = {"sig": signature(items), "last": self.last, "do": do, "did": did,
+                               "rule": bool({"invest", "choice", "rule"} & set(do))}
             try:
                 self.settle()
                 after = self.look()
@@ -946,7 +1031,9 @@ class Agent:
                 if not good:
                     self.used.add(id(step))
             elif good and do and not {"invest", "choice", "rule"} & set(do):
-                self.formulas.learn(self.theme, self.mode, signature(items), self.last, do)
+                self.formulas.learn(self.theme, self.mode, signature(items), self.last, clean(do))
+            if do and do.get("dim"):
+                self.formulas.dim_record(self.theme, good)
             if do and "choice" in do:
                 self.tried.add(do["text"])
             if good and do:
@@ -990,6 +1077,9 @@ class Agent:
             return reveal
         if has(items, "确认招募"):
             return self.recruit_step(items)
+        step = self.voucher_step(items)
+        if step:
+            return step
         rule = self.choice_rule(items)
         if rule:
             why, do, target = rule
@@ -1069,6 +1159,31 @@ class Agent:
         if has(items, "技能") and (has(items, "选择") or has(items, "更换")):
             return "技能"
         return ""
+
+    def voucher_step(self, items):
+        """招募券頁面：三張券同時只有亮的那張能按，灰暗的要等前一張用完。"""
+        titles = [i for i in items if simple(i["text"]).endswith("招募券")]
+        if not titles:
+            return None
+        size, options = self.image.size, []
+        for it in items:
+            text = simple(it["text"])
+            if text not in ("招募", "继续招募") or it["y"] < size[1] * 0.6 or it.get("dim"):
+                continue
+            title = min(titles, key=lambda t: abs(t["x"] - it["x"]))
+            do = {"pos": [round(it["x"] / size[0], 3), round(it["y"] / size[1], 3)]}
+            if abs(title["x"] - it["x"]) < size[0] * 0.08 and not self.is_dead(do):
+                options.append((text != "继续招募", title, it, do))
+        if not options:
+            return None
+        star = STARS.get(self.theme, {}).get("class", "")
+        _, title, it, do = min(options, key=lambda o: (
+            o[0], self.got_star or not star or star not in simple(o[1]["text"]), o[1]["x"]))
+        self.voucher = simple(title["text"])
+        why = f"這張券是亮的，可以按：{title['text']}"
+        self.think(why)
+        self.perform(do, None)
+        return None, f"點擊「{it['text']}」（{title['text']}）", why, "", {**do, "rule": "voucher"}
 
     def recruit_step(self, items):
         """招募介面：選一位負擔得起的幹員，再按確認招募。"""
@@ -1230,10 +1345,13 @@ class Agent:
         if self.busy():
             raise UserBusy("玩家正在操作")
         if "key" in do:
+            self.mark = None
             self.win.press(KEYS[do["key"]])
         elif "pos" in do:
+            self.mark = do["pos"]
             self.win.click_at(*do["pos"])
         else:
+            self.mark = [target["x"] / self.image.size[0], target["y"] / self.image.size[1]]
             self.win.click(target["x"], target["y"])
 
     def ask_step(self, items, only=None):
@@ -1257,9 +1375,13 @@ class Agent:
             "try_new": self.plays.exploring(self.theme, self.mode),
             "goal": goal, "player_note": self.cfg.get("goal", ""),
             "feedback": self.feedback,
+            "dim_record": "點過 {tried} 次，有效 {worked} 次".format(**self.formulas.dim_record(self.theme)),
+            "player_votes": [("正確：" if v["good"] else "錯誤：") + v["did"]
+                             for v in self.formulas.of(self.theme).get("votes", [])[-8:]],
             "lessons": self.lessons, "recent": self.log[-6:],
             "screen": [it["text"] for it in items],
-            "clickable": {str(i): it.get("show", it["text"]) for i, it in enumerate(choices)},
+            "clickable": {str(i): it.get("show", it["text"]) + ("（灰暗）" if it.get("dim") else "")
+                          for i, it in enumerate(choices)},
         }, ensure_ascii=False)
         prefix = "剛才那裡沒反應，換個地方。" if self.feedback else ""
         self.think(prefix + "思考中…")
@@ -1297,6 +1419,8 @@ class Agent:
             now = next((i for i in self.look() if i["text"] == old["text"]
                         and abs(i["x"] - old["x"]) < 40 and abs(i["y"] - old["y"]) < 40), None)
             did, do = f"點擊「{old['text']}」", {"text": simple(old["text"])}
+            if old.get("dim"):
+                do["dim"] = 1
             if not now:
                 return None, did, reason, "畫面已改變，未點擊", None
             self.perform(do, now)
@@ -1308,7 +1432,7 @@ class Agent:
         """模型有時會回答選項的文字而不是編號，換算回編號。"""
         if target.isdecimal():
             return target
-        name = simple(re.sub(r"^\s*\d+\s*[:：.、]\s*", "", target).strip("「」\"' "))
+        name = simple(re.sub(r"^\s*\d+\s*[:：.、]\s*", "", target).strip("「」\"' ").replace("（灰暗）", ""))
         for i, c in enumerate(choices):
             if name and name in (simple(c["text"]), simple(c.get("show", ""))):
                 return str(i)
@@ -1471,7 +1595,10 @@ class Agent:
     def command(self, items, thumb, speed):
         """自己打：暫停思考 → 解除 → 找能放的格子部署；敵人靠近藍門時緊急處理。"""
         use_pause = self.cfg.get("pause_think", True)
-        start, paused, events, deployed, bad = time.time(), 0.0, [], [], []
+        start, paused, events, deployed = time.time(), 0.0, [], []
+        # 玩家倒讚過的位置不再放
+        bad = [a["to"] for a in self.formulas.of(self.theme).get("avoid", []) if same_map(a["map"], thumb)]
+        self.battle_bad = False
         began = time.time()
         stopped = bool(use_pause and self.pause(True))  # 一進戰鬥就先暫停，再慢慢讀畫面
         if use_pause and not stopped:
@@ -1522,6 +1649,7 @@ class Agent:
                             events += [{"t": max(0.0, at - 1.2), "from": done["from"], "to": done["to"], "dur": 0.3},
                                        {"t": max(0.5, at - 0.6), "from": done["to"], "to": done["aim"], "dur": 0.2}]
                             deployed.append({"zone": zone, "to": done["to"]})
+                            self.latest = {"battle": thumb, "spot": done["to"], "did": f"部署到{ZONES[zone]}"}
                             self.note(items, f"部署到{ZONES[zone]}", reason, "成功")
                             alarm = False
                             empty.clear()
@@ -1562,9 +1690,9 @@ class Agent:
                 still = 0
         lost = max(0, full - life) if full is not None and life is not None else 0
         if deployed:
-            self.formulas.add_battle(self.theme, thumb, events, "", lost)
+            self.formulas.add_battle(self.theme, thumb, events, "", lost or int(self.battle_bad))
             self.say(f"這場部署了 {len(deployed)} 位，扣 {lost} 點生命" +
-                     ("，下次換別的打法" if lost else "，記成公式"))
+                     ("，下次換別的打法" if lost or self.battle_bad else "，記成公式"))
 
     def put_down(self, card, zone, doors, tiles, deployed, bad, left, reason):
         """拿起幹員，看哪些格子發亮，放到合適的位置。最多試 3 格。"""

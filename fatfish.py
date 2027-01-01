@@ -14,7 +14,7 @@ import checks
 import update
 from brain import KEYS, MODES, THEMES, Agent, Formulas, Handback, Plays, UserBusy, ask_ollama
 from version import VERSION
-from vision import Reader
+from vision import Reader, preview
 
 HERE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("LOCALAPPDATA", str(HERE))) / "Fatfish"  # 設定與紀錄，更新時保留
@@ -36,6 +36,9 @@ DEFAULTS = {
     "battle_self": True,  # 沒學過的地圖自己打；關閉則請玩家示範
     "fast": True,  # 作戰時用 F 切換 2 倍速
     "idle_mode": "wait",  # 玩家操作時：wait 等待，learn 順便學習
+    "like": "K",  # 正讚
+    "dislike": "L",  # 倒讚
+    "see": False,  # 顯示 DeepSeek 看到的畫面
     "overlay_pos": [0.5, 0.13],  # 提示框位置：中心 x、上緣 y（相對於遊戲視窗）
 }
 HOTKEYS = {c: ord(c) for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" if c not in KEYS}
@@ -311,8 +314,8 @@ class UserWatch:
     MOVE = 60    # 0.6 秒內移動超過這個距離（像素）才算，小幅震動不算
     QUIET = 5.0  # 停手幾秒後才接手
 
-    def __init__(self, win, hotkey):
-        self.win, self.hotkey, self.last = win, hotkey, 0.0
+    def __init__(self, win, ignore):
+        self.win, self.ignore, self.last = win, set(ignore), 0.0  # 快捷鍵與評價鍵不算操作
 
     def busy(self):
         return time.time() - self.last < self.QUIET
@@ -338,7 +341,7 @@ class UserWatch:
                 base = None
             down = {vk for vk in range(1, 255) if self.win.key_down(vk)}
             held &= down
-            if down - held - {self.hotkey}:
+            if down - held - self.ignore:
                 self.touch()
 
 
@@ -347,8 +350,10 @@ class App:
         import tkinter as tk
         self.tk = tk
         self.cfg = {**DEFAULTS, **load(CONFIG_FILE, {})}
-        if self.cfg["hotkey"] not in HOTKEYS:
-            self.cfg["hotkey"] = "P"
+        for name in ("hotkey", "like", "dislike"):
+            if self.cfg[name] not in HOTKEYS:
+                self.cfg[name] = DEFAULTS[name]
+        self.agent, self.voted, self.vote_down = None, 0.0, set()
         if self.cfg["goal"].startswith("進行集成戰略（肉鴿），選擇穩定"):
             self.cfg["goal"] = ""  # 舊版預設文字已改由模式決定
         if self.cfg["theme"] not in THEMES:
@@ -411,12 +416,21 @@ class App:
         tk.Button(buttons, text="一鍵刪除", bg="#d93025", fg="white",
                   command=self.ask_delete).pack(side="left")
         about = tk.Frame(box)
-        about.grid(row=11, column=0, columnspan=2, sticky="we", pady=(6, 0))
+        about.grid(row=12, column=0, columnspan=2, sticky="we", pady=(6, 0))
         tk.Label(about, text=f"版本 {VERSION}").pack(side="left")
         self.update_button = tk.Button(about, text="更新版本", command=self.ask_update)
         self.update_button.pack(side="right")
         fights = tk.Frame(box)
         fights.grid(row=8, column=1, sticky="w")
+        votes = tk.Frame(box)
+        votes.grid(row=10, column=0, columnspan=2, sticky="w")
+        self.like, self.dislike = (tk.StringVar(value=self.cfg[k]) for k in ("like", "dislike"))
+        for name, var in (("自主學習評價：正讚", self.like), ("倒讚", self.dislike)):
+            tk.Label(votes, text=name).pack(side="left")
+            tk.OptionMenu(votes, var, *HOTKEYS, command=lambda _: self.save_settings()).pack(side="left")
+        self.see = tk.BooleanVar(value=self.cfg["see"])
+        tk.Checkbutton(votes, text="顯示 DeepSeek 看到的畫面", variable=self.see,
+                       command=self.toggle_see).pack(side="left", padx=(12, 0))
         idle = tk.Frame(box)
         idle.grid(row=9, column=0, columnspan=2, sticky="w")
         tk.Label(idle, text="我操作滑鼠或鍵盤時，大肥魚：").pack(side="left")
@@ -434,7 +448,7 @@ class App:
         tk.Checkbutton(fights, text="2 倍速（F）", variable=self.fast,
                        command=self.save_settings).pack(side="left")
         self.logbox = tk.Text(box, width=54, height=7, state="disabled")
-        self.logbox.grid(row=10, column=0, columnspan=2)
+        self.logbox.grid(row=11, column=0, columnspan=2)
         self.show_learned()
         self.make_overlay()
         self.idle_text()
@@ -576,6 +590,7 @@ class App:
         self.thought = tk.Label(o, bg="#17306e", fg="white", padx=14, pady=5, justify="left",
                                 wraplength=520, font=("Microsoft JhengHei UI", 11))
         self.thought.pack(fill="x")
+        self.view = tk.Label(o, bg="#17306e")  # DeepSeek 看到的畫面，勾選後才顯示
 
         # 旁邊的小把手可以拖曳，也有停止按鈕
         g = self.grip = tk.Toplevel(self.root, bg="#17306e")
@@ -619,6 +634,39 @@ class App:
         self.box = (left, top, left + wide, top + max(tall, g.winfo_reqheight()))
         if self.mask:
             self.mask = self.box
+
+    def toggle_see(self):
+        """可以在操作途中開關。"""
+        self.cfg["see"] = bool(self.see.get())
+        save(CONFIG_FILE, self.cfg)
+        if not self.cfg["see"]:
+            self.show_view(None)
+
+    def show_view(self, data):
+        if data:
+            self.picture = self.tk.PhotoImage(data=data)
+            self.view.config(image=self.picture)
+            self.view.pack()
+        else:
+            self.view.pack_forget()
+        if self.state == "running":
+            self.place_overlay()
+
+    def check_votes(self):
+        """自主學習時，玩家按正讚或倒讚評價剛才那一步；每 2 秒一次。"""
+        down = {k for k in ("like", "dislike") if self.win.key_down(HOTKEYS[self.cfg[k]])}
+        fresh, self.vote_down = down - self.vote_down, down
+        if not fresh or self.cfg["mode"] != "auto" or not self.agent or not self.win.is_front():
+            return
+        if time.time() - self.voted < 2:
+            return
+        good = "like" in fresh
+        did = self.agent.vote(good)
+        if did:
+            self.voted = time.time()
+            self.show_thought(f"收到{'正讚，以後照做' if good else '倒讚，以後不這樣做'}：{did}")
+        else:
+            self.show_thought("還沒有動作可以評價")
 
     def show_thought(self, text):
         self.thought.config(text=f"大肥魚在想：{text[:120]}")
@@ -678,7 +726,13 @@ class App:
             self.mode.set(self.cfg["mode"])
             self.write("請先停止操作，再修改設定")
             return
-        self.cfg.update(theme=self.theme.get(), mode=self.mode.get(), hotkey=self.hotkey.get(),
+        keys = [self.hotkey.get(), self.like.get(), self.dislike.get()]
+        if len(set(keys)) < 3:
+            for var, name in ((self.hotkey, "hotkey"), (self.like, "like"), (self.dislike, "dislike")):
+                var.set(self.cfg[name])
+            self.write("快捷鍵、正讚、倒讚不能用同一個鍵")
+            return
+        self.cfg.update(like=keys[1], dislike=keys[2], theme=self.theme.get(), mode=self.mode.get(), hotkey=self.hotkey.get(),
                         pause_think=bool(self.pause_think.get()),
                         battle_self=bool(self.battle_self.get()), fast=bool(self.fast.get()),
                         idle_mode=self.idle_mode.get(),
@@ -697,6 +751,8 @@ class App:
             elif self.win.attach():
                 self.start()
         self.was_down = down
+        if self.state == "running":
+            self.check_votes()
         if self.state == "running" and self.user:
             resting = self.user.busy()
             if resting != self.resting:
@@ -714,6 +770,9 @@ class App:
                 newest = not any(m[0] == "think" for m in self.messages)
                 if newest and current:
                     self.show_thought(value)
+            elif kind == "view":
+                if current and self.cfg["see"] and not any(m[0] == "view" for m in self.messages):
+                    self.show_view(value)
             elif kind == "ended":
                 if current:
                     self.finish(value)
@@ -732,8 +791,9 @@ class App:
         if self.state != "running":
             return
         self.stop.set()
-        self.state = "idle"
+        self.state, self.agent = "idle", None
         self.show_overlay("")
+        self.show_view(None)
         self.halt_button.config(state="disabled")
         self.idle_text(f"已停止：{reason}")
 
@@ -846,7 +906,8 @@ class App:
         self.doing, self.resting = f"{doing}　按 {key} 停止", False
         self.show_overlay(self.doing)
         # 一般學習本來就是玩家在操作，不需要待機
-        self.user = None if mode == "watch" else UserWatch(self.win, HOTKEYS[key])
+        self.user = None if mode == "watch" else UserWatch(
+            self.win, [HOTKEYS[self.cfg[k]] for k in ("hotkey", "like", "dislike")])
         self.win.user = self.user
         if self.user:
             threading.Thread(target=self.user.loop, args=(self.stop,), daemon=True).start()
@@ -857,6 +918,10 @@ class App:
     def work(self, stop, learn_cancel, number, previous):
         def post(kind, value):
             self.messages.append((kind, value, number))
+
+        def show(image, items, mark):
+            if self.cfg["see"]:
+                post("view", preview(image, items, mark))
         try:
             if previous:
                 previous.join(10)  # 等上一次完全結束，避免兩個同時操作
@@ -866,7 +931,9 @@ class App:
             agent = Agent(self.win, self.read_screen, partial(ask_ollama, cancel=stop), dict(self.cfg),
                           self.lessons, self.formulas, stop, self.plays,
                           partial(post, "log"), partial(post, "think"),
-                          keep_shot=keep_shot, busy=self.user.busy if self.user else lambda: False)
+                          show=show, keep_shot=keep_shot, busy=self.user.busy if self.user else lambda: False)
+            if not stop.is_set():
+                self.agent = agent
             try:
                 reason = agent.run()
             finally:  # 就算中途出錯，也保留已學會的公式

@@ -166,6 +166,22 @@ try:
         player.u.GetCursorPos(player.c.byref(p))
         player.u.SetCursorPos(p.x + dx, p.y)
 
+    # 正讚、倒讚與 DeepSeek 看到的畫面；這兩個鍵不會觸發待機
+    app.cfg["mode"] = "auto"
+    app.see.set(True)
+    app.toggle_see()
+    assert pump(lambda: app.agent and app.agent.latest and app.view.winfo_ismapped(), 30), "no preview picture"
+    app.user.last = 0
+    for key in ("L", "K"):
+        player.press(ord(key))  # K 在 2 秒內，不算
+        pump(lambda: False, 0.4)
+    votes = lambda: app.formulas.of(app.cfg["theme"]).get("votes", [])
+    assert pump(votes, 30) and [v["good"] for v in votes()] == [False], votes()
+    assert not app.user.busy(), "voting triggered standby"
+    app.see.set(False)
+    app.toggle_see()
+    assert not app.view.winfo_ismapped()
+    print("VOTE OK")
     app.user.last = 0
     for i in range(12):
         nudge(6 if i % 2 else -6)

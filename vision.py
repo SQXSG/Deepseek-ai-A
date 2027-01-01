@@ -153,3 +153,40 @@ def motion_near(a, b, spot):
            min(width, int((spot[0] + 0.09) * width)), min(height, int((spot[1] + 0.13) * height)))
     diff = ImageChops.difference(a.crop(box).convert("L"), b.crop(box).convert("L")).histogram()
     return sum(diff[28:]) / max(sum(diff), 1)
+
+
+def dim_flags(image, items):
+    """每段文字是不是灰暗的。遊戲常用灰暗表示現在不能按；文字辨識本身看不出差別。"""
+    import numpy as np
+    light = np.asarray(image.convert("RGB")).max(axis=2)
+    out = []
+    for it in items:
+        w, h = it.get("w", 0), it.get("h", 0)
+        part = light[max(0, int(it["y"] - h / 2)):int(it["y"] + h / 2),
+                     max(0, int(it["x"] - w / 2)):int(it["x"] + w / 2)]
+        out.append(bool(part.size and np.percentile(part, 97) < 172))
+    return out
+
+
+def preview(image, items, mark=None, width=384):
+    """畫出 DeepSeek 看到的內容：綠框是亮的文字、灰框是灰暗的、藍框是圖示、紅圈是上次點的位置。"""
+    import base64
+    import io
+    from PIL import ImageDraw
+    scale = width / image.size[0]
+    small = image.convert("RGB").resize((width, max(1, int(image.size[1] * scale))))
+    draw = ImageDraw.Draw(small)
+
+    def box(it, color):
+        x, y, w, h = (it.get(k, 0) * scale for k in ("x", "y", "w", "h"))
+        draw.rectangle((x - w / 2 - 1, y - h / 2 - 1, x + w / 2 + 1, y + h / 2 + 1), outline=color)
+    for it in items:
+        box(it, "#9a9a9a" if it.get("dim") else "#35e06a")
+    for icon in find_icons(image, items):
+        box(icon, "#4aa3ff")
+    if mark:
+        x, y = mark[0] * small.size[0], mark[1] * small.size[1]
+        draw.ellipse((x - 9, y - 9, x + 9, y + 9), outline="#ff3b30", width=3)
+    data = io.BytesIO()
+    small.save(data, "PNG")
+    return base64.b64encode(data.getvalue())

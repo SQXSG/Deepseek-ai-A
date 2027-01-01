@@ -62,6 +62,7 @@ def agent(win, replies, mode="auto", formulas=None, stop=None, rescue=0, **kw):
     a = b.Agent(win, lambda i: i.items, ask, cfg, [], formulas or b.Formulas(),
                 stop or threading.Event(), None, lambda t: None, delay=0,
                 **{"thumb": lambda i: "AAAA", "icons": lambda im, items: [], "moving": lambda a, b: True,
+                   "dims": lambda im, items: [bool(i.get("grey")) for i in items],
                    "back": lambda im: None, "ready": lambda im: False, **kw})
     a.asked = asked
     a.rescue_limit = rescue
@@ -559,6 +560,80 @@ d.rectangle((25, 13, 213, 80), fill=(49, 49, 49))
 d.rectangle((1450, 950, 1919, 1079), fill=(230, 90, 30))
 assert vision.find_back(im) == [.085, .043] and vision.start_ready(im)
 assert vision.find_back(P.new("RGB", (1920, 1080), (49, 49, 49))) is None  # 全黑的載入畫面
+
+# 招募券頁面（依玩家截圖）：灰色的不點，只按亮的「繼續招募」
+def voucher(one, two, three):
+    out = []
+    for x, name, state in ((570, "近衛招募券", one), (960, "輔助招募券", two), (1350, "醫療招募券", three)):
+        out.append(it(name, x, 513))
+        if state:
+            out.append({**it("繼續招募" if state == "go" else "招募", x, 797), "grey": state == "grey"})
+    return out
+
+
+class Page(Win):
+    def capture(self):
+        return Big(self.screens[self.now])
+
+
+spot = lambda x: ("pos", round(x / 1919, 3), round(797 / 1079, 3))
+w = Page({"v": voucher("grey", "go", "grey"), "n": END}, lambda n, d: "n" if d == spot(960) else n, "v")
+a = agent(w, [])
+assert "充值" in a.run() and w.did == [spot(960)] and "辅助" in a.voucher, w.did
+# 都亮時先用能招到電弧的輔助券
+w = Page({"v": voucher("on", "on", "on"), "n": END}, lambda n, d: "n", "v")
+agent(w, []).run()
+assert w.did == [spot(960)], w.did
+
+# 灰暗會標示給模型、排在後面；試過幾次都沒用就學會不再點
+f = b.Formulas()
+grey = {"g": [{**it("灰按鈕甲", 1, 1), "grey": 1}, it("亮按鈕", 2, 2), it("說明文字", 3, 3)], "n": END}
+w = Win(grey, lambda n, d: "n" if d == "亮按鈕" else n, "g")
+a = agent(w, [("click", "灰按鈕甲（灰暗）"), ("click", "亮按鈕")], formulas=f)
+a.run()
+first = b.json.loads(a.asked[0])["clickable"]
+assert first == {"0": "亮按鈕", "1": "說明文字", "2": "灰按鈕甲（灰暗）"} and w.did == ["灰按鈕甲", "亮按鈕"], (first, w.did)
+assert f.dim_record("歲的界園志異") == {"tried": 1, "worked": 0}
+f.of("歲的界園志異")["dim"]["tried"] = 4
+a = agent(Win(grey, lambda n, d: "n", "g"), [("click", "0")], formulas=f)
+a.run()
+assert "灰按鈕甲（灰暗）" not in b.json.loads(a.asked[0])["clickable"].values()
+
+# 倒讚：同樣的畫面不再這樣做；正讚：下次直接照做，不用問模型
+f = b.Formulas()
+Q = {"q": [it("選項甲"), it("選項乙", 2, 2), it("說明", 3, 3)], "n": END}
+w = Win(Q, lambda n, d: "n", "q")
+a = agent(w, [("click", "0")], formulas=f)
+a.run()
+assert a.vote(False) == "點擊「選項甲」"
+a.count_votes()
+w = Win(Q, lambda n, d: "n", "q")
+a = agent(w, [("click", "0")], formulas=f)
+a.run()
+asked = b.json.loads(a.asked[0])
+assert w.did == ["選項乙"] and "選項甲" not in asked["clickable"].values() and asked["player_votes"] == ["錯誤：點擊「選項甲」"]
+a.vote(True)
+a.count_votes()
+w = Win(Q, lambda n, d: "n", "q")
+a = agent(w, [], formulas=b.Formulas(b.json.loads(b.json.dumps(f.data))))
+a.run()
+assert w.did == ["選項乙"] and not a.asked, "liked step was not reused"
+assert agent(w, []).vote(True) == ""
+# 倒讚部署位置：同一張地圖不再放那裡
+f.judge("歲的界園志異", {"battle": b.base64.b64encode(bytes(2304)).decode(), "spot": [.25, .5], "did": "部署"}, False)
+w, a, _ = battle(lambda *x: {"reason": "r", "slot": 0, "zone": "door"})
+a.formulas = f
+a.fight(a.look())
+assert all(d[1][0] != [.25, .5] for d in w.did if isinstance(d, tuple)), w.did
+
+# 看到的畫面：灰暗判斷與預覽圖
+im = P.new("RGB", (1920, 1080), (20, 60, 55))
+d = ImageDraw.Draw(im)
+d.rectangle((540, 790, 600, 805), fill=(165, 165, 165))
+d.rectangle((930, 790, 990, 805), fill=(255, 255, 255))
+two = [dict(text="招募", x=570, y=797, w=64, h=30), dict(text="招募", x=960, y=797, w=64, h=30), dict(text="無框", x=5, y=5)]
+assert vision.dim_flags(im, two) == [True, False, False]
+assert b.base64.b64decode(vision.preview(im, two, [.5, .5]))[1:4] == b"PNG"
 
 # 玩家操作時待機，停手後才接手；待機時可以學習
 hands = [True] * 6
