@@ -65,6 +65,7 @@ footer{padding-top:24px;padding-bottom:48px;color:var(--muted)}
 @media(max-width:760px){.hero{grid-template-columns:minmax(0,1fr);padding-top:36px}.hero>img{max-height:230px;object-position:left}}
 @media(max-width:560px){.stage{height:380px}.node{padding:6px 11px;font-size:.9rem}.fish{width:104px}ol.steps>li{grid-template-columns:44px minmax(0,1fr)}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}html{scroll-behavior:auto}}
+#check{margin:0 0 20px;padding:14px 18px;border-radius:12px;background:#3159e0;color:#fff}#check[hidden]{display:none}#check button{margin-left:12px;padding:6px 14px;border:0;border-radius:8px;background:#fff;color:#17306e;font:inherit;cursor:pointer}
 </style>
 </head>
 <body>
@@ -121,7 +122,9 @@ footer{padding-top:24px;padding-bottom:48px;color:var(--muted)}
     <li><div><h3>切到明日方舟，按 P</h3><p>視窗上方出現「大肥魚正在操作」，下方會即時顯示它在想什麼。</p></div></li>
     <li><div><h3>再按 P，或按「停止」</h3><p>控制權會立刻還給你。停止後，它會整理這次的經驗，下次操作時參考。</p></div></li>
   </ol>
-  <p>用「自主學習」時，可以評價它目前的思路：按 K 是認同，按 L 是不認同，介面操作和戰鬥都可以。評價只是參考，它會學習想法，不會照抄動作，也不會因為一次倒讚就不再嘗試。按錯了，再按另一個鍵就能抵銷。</p>
+  <p>用「自主學習」時，可以評價它目前的思路：按 K 是認同，按 L 是不認同，介面操作和戰鬥都可以。評價只是參考，它會學習想法，不會照抄動作，也不會因為一次倒讚就不再嘗試。</p>
+  <p>它想了很久（通常 20 秒以上）還沒決定時按 L，意思會變成「想太久、沒有意義」。它會馬上停下來，改用簡短的題目直接決定，以後在類似畫面也會少想一點。提示框會提醒你什麼時候可以這樣按。</p>
+  <p>按錯了，再按另一個鍵就能抵銷。</p>
   <p>想知道它卡在哪裡，勾選「顯示 DeepSeek 看到的畫面」。綠框是可以互動的，灰框是暫時不能按，黃框是數字資訊，白框是說明文字，藍框是圖示，紅圈是上次點的位置。沒有框的是背景。</p>
   <p>想臨時自己動手，直接操作就好。大肥魚會待機，等你停手 5 秒才接手，滑鼠輕微晃動不算。待機時可以選擇等待，或在旁邊學你的操作。</p>
   <p>提示框是半透明的，擋到畫面時，按住旁邊的「拖曳」移開，位置會記住。想換快捷鍵，在控制台選新的按鍵再儲存即可。</p>
@@ -162,18 +165,19 @@ footer{padding-top:24px;padding-bottom:48px;color:var(--muted)}
 <section id="changelog">
   <h2>更新日誌</h2>
   <p>你的版本寫在大肥魚視窗的左下角。按旁邊的「更新版本」，它會自動下載並更新。</p>
+  <div id="check" role="status" hidden></div>
   <div id="log"><p>更新日誌載入中。也可以到 <a href="https://github.com/SQXSG/Deepseek-ai-A/releases">GitHub 版本列表</a>查看。</p></div>
 </section>
 
 <section>
-  <h2>遇到問題</h2>
+  <h2>常見問題</h2>
   <details><summary>按 P 沒有反應</summary><p>先點一下遊戲畫面再按。仍然沒反應時，看「操作權限」是不是紅燈，是的話按「修正」。</p></details>
   <details><summary>怎麼更新或移除</summary><p>按大肥魚視窗下方的「更新版本」就會自動更新。也可以下載新的安裝檔，如果大肥魚還開著，它會問你要不要關閉。設定和學習紀錄都會保留。要移除時，到 Windows「設定」的應用程式清單，選「大肥魚」解除安裝。</p></details>
   <details><summary>一鍵啟動找不到明日方舟</summary><p>按「遊戲位置」，選擇明日方舟、鷹角啟動器或模擬器的捷徑，只要選一次。如果打開的是啟動器，還要在裡面按開始遊戲，燈才會變綠。</p></details>
   <details><summary>我用的是模擬器，或視窗標題不同</summary><p>先按一次「儲存設定」，再按 Win + R，輸入 <code>notepad %LOCALAPPDATA%\Fatfish\config.json</code>，把 <code>window_titles</code> 改成和視窗標題完全相同的文字，然後重新啟動。</p></details>
   <details><summary>顯示連不上 Ollama</summary><p>按 Ollama 旁邊的「啟動」，等燈變綠後再試一次。</p></details>
   <details><summary>暫存檔放在哪裡</summary><p>按大肥魚下方的「打開資料夾」就能看到。暫存會自動清除，也可以按「清除暫存」。設定、學習內容和備份都不會刪除。</p></details>
-  <details><summary>出現 Ollama 錯誤 500</summary><p>先看紀錄裡顯示的原因。</p><p><b>llama-server binary not found：</b>Ollama 安裝不完整。按 Ollama 旁邊的「修復」，下載後直接安裝。不要先解除安裝，否則模型可能會被刪除。</p><p><b>記憶體不足：</b>大肥魚會自動重試並減輕負擔。如果一直出現，先關掉瀏覽器分頁、直播或其他程式，或把模型改成 <code>deepseek-r1:8b</code>。</p></details>
+  <details><summary>出現「Ollama 錯誤 500」怎麼辦</summary><p><b>先重新安裝 Ollama。</b>如果紀錄裡寫著 <code>llama-server binary not found</code>，代表 Ollama 的資料夾缺少檔案，和電腦快慢無關。已有玩家這樣解決。</p><ol><li>關閉大肥魚，再從右下角系統匣退出 Ollama。</li><li>按 Ollama 旁邊的「修復」，或到 <a href="https://ollama.com/download/windows">Ollama 下載頁</a>下載安裝檔。</li><li>直接安裝，不要先解除安裝，否則模型可能會被刪除。</li><li>重新打開 Ollama 和大肥魚。</li></ol><p>重裝後又缺檔，檢查防毒軟體的隔離紀錄。</p><p>如果紀錄寫的是<b>記憶體不足</b>，大肥魚會自動重試並減輕負擔。還是不行，就關掉直播、瀏覽器分頁等程式，或把模型改成 <code>deepseek-r1:8b</code>。</p></details>
   <details><summary>反應太慢</summary><p>模型大於可用的記憶體時會特別慢。例如可用 9 GB 時，14b 就很勉強。可以改用較小的模型，例如把「模型」改成 <code>deepseek-r1:8b</code>，按「儲存設定」，再按「下載」。速度會變快，但判斷可能變差。</p></details>
 </section>
 
@@ -211,6 +215,16 @@ addEventListener('keydown',e=>{if(e.key.toLowerCase()==='p'&&!e.repeat&&!e.ctrlK
     v.changes.forEach(c=>{const li=document.createElement('li');li.textContent=c;u.append(li)});
     a.append(h,t);d.append(a,u);return d}));
   if(location.hash==='#changelog')document.getElementById('changelog').scrollIntoView();
+  const from=new URLSearchParams(location.search).get('from');
+  if(/^\d+\.\d+\.\d+$/.test(from||'')){ // 從大肥魚按「更新版本」打開：檢查完自動關閉
+    const num=v=>v.split('.').reduce((s,n)=>s*1000+ +n,0),box=document.getElementById('check'),text=document.createElement('span'),keep=document.createElement('button');
+    const found=num(list[0].version)>num(from)?'找到新版 '+list[0].version+'，大肥魚會自動下載安裝。':'你的 '+from+' 已經是最新版。';
+    let left=5;keep.textContent='保留這頁';box.append(text,keep);box.hidden=false;
+    const tick=()=>{text.textContent=found+left+' 秒後自動關閉這一頁。';if(left--)return;clearInterval(run);keep.remove();window.close();setTimeout(()=>{text.textContent=found+'你的瀏覽器不允許自動關閉，可以直接關掉這一頁。'},400)};
+    const run=setInterval(tick,1000);tick();
+    keep.onclick=()=>{clearInterval(run);keep.remove();text.textContent=found};
+    box.scrollIntoView({block:'center'});
+  }
 }catch{}})();
 const rows=[...document.querySelectorAll('#pad li')],hint=document.getElementById('hint'),start=document.getElementById('start'),off=rows.map(r=>r.lastElementChild.textContent);
 start.onclick=()=>{

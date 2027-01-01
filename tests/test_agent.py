@@ -742,7 +742,7 @@ assert w.did == ["鈴蘭", "確認招募"]
 # 一般畫面想太久也不會無限等
 a = agent(Win(Q, lambda n, d: n, "q"), [])
 a.ask = slow
-assert "2 分鐘" in a.run()
+assert "想太久" in a.run()
 
 # 精英化與星級的辨識
 from PIL import Image as P, ImageDraw
@@ -1173,6 +1173,61 @@ assert attempt() == {"reason": "好"} and "think" not in hits[-1][1]
 assert agent(Win(Q, None, "q"), []).ctx == 3072  # 題目也跟著縮短
 b.Relief.ctx = b.Relief.layers = None
 b.Relief.fails = 0
+# 想很久才按倒讚：意思是「想太久」，改用簡短題目直接決定，並記得下次少想
+w = Win(Q, lambda n, d: n, "q")
+a = agent(w, [])
+a.said, a.say, sent = [], None, []
+a.say = a.said.append
+
+
+def dawdle(model, system, user, schema, live=None):
+    sent.append((b.json.loads(user), live.limit))
+    if "直接選" in sent[-1][0]["feedback"]:
+        return {"reason": "快選", "action": "click", "target": "0"}
+    assert a.vote(False) == "" and not live.hurry()  # 剛開始想，還沒有東西可以評價
+    a.asking["at"] -= 25
+    assert a.too_long() and a.vote(False) == "想太久"
+    assert live.hurry()
+    raise b.Hurry("x")
+
+
+a.ask = dawdle
+a.sig = b.signature(Q["q"])
+a.image = w.capture()
+a.ask_step(Q["q"])
+assert len(sent) == 2 and sent[0][1] == 120 and "facts" not in sent[1][0] and len(w.did) == 1, (sent, w.did)
+assert a.formulas.slow(a.theme, "ui", a.sig) == 1 and not a.formulas.of(a.theme).get("votes")  # 不算否定那個想法
+assert a.asking is None and not a.too_long()
+a.formulas.slow(a.theme, "ui", a.sig, 1)
+sent.clear()
+a.ask_step(Q["q"])  # 被嫌兩次後，一開始就用簡短題目、時間更短
+assert len(sent) == 1 and sent[0][1] == 48
+a.votes.append((True, {"kind": "ui", "sig": a.sig, "do": None, "did": "還在想", "why": "好", "thinking": True}))
+a.count_votes()
+assert a.formulas.slow(a.theme, "ui", a.sig) == 1  # 正讚會恢復一些時間
+
+
+class Mute(http.server.BaseHTTPRequestHandler):  # 一個字都還沒說的模型，也要能立刻打斷
+    def do_POST(self):
+        time.sleep(3)
+
+    def log_message(self, *args):
+        pass
+
+
+mute = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Mute)
+threading.Thread(target=mute.serve_forever, daemon=True).start()
+b.OLLAMA, was = mute.server_address, time.time()
+talk = lambda text: None
+talk.hurry = lambda: time.time() - was > .3
+try:
+    b.ask_ollama("m", "s", "u", {}, talk)
+    assert False
+except b.Hurry:
+    assert time.time() - was < 1.5
+b.OLLAMA, b.Load.speed = sick.server_address, None
+assert update.site("1.7.3").endswith("/?from=1.7.3#changelog")
+
 # 缺少 llama-server.exe：說明是安裝問題，不縮短記憶；等幾次仍缺少才停下
 gone = (500, b.json.dumps({"error": "error starting llama-server: llama-server binary not found (checked: C:/x)"}))
 Sick.plan = [gone] * 5

@@ -7,8 +7,13 @@ from pathlib import Path
 
 LATEST = "https://api.github.com/repos/SQXSG/Deepseek-ai-A/releases/latest"
 FILES = "https://github.com/SQXSG/Deepseek-ai-A/releases/download/"
-SITE = "https://sqxsg.github.io/Deepseek-ai-A/#changelog"
+SITE = "https://sqxsg.github.io/Deepseek-ai-A/"
 SETUP = "Fatfish-Setup.exe"
+
+
+def site(version):
+    """更新日誌頁。帶著目前版本，網頁檢查完會自己關閉。"""
+    return f"{SITE}?from={version}#changelog"
 
 
 def number(text):

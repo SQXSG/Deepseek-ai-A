@@ -743,7 +743,10 @@ class App:
             return
         good = "like" in fresh
         did = self.agent.vote(good)
-        if did:
+        if did == "想太久":
+            self.voted = time.time()
+            self.flash = ("↺ 收到：想太久，請直接決定", "#c2571a", time.time() + 1.6)
+        elif did:
             self.voted = time.time()
             self.flash = ((f"✓ 收到認同：{did[:16]}", "#1a8f4c") if good else
                           (f"↺ 收到不認同：{did[:16]}", "#c2571a")) + (time.time() + 1.6,)
@@ -767,7 +770,9 @@ class App:
         seconds = int(time.time() - since)
         if "思考中" in text and seconds >= 3 and seconds != shown:
             self.thought_at = (text, since, seconds)
-            self.thought.config(text=f"大肥魚在想：{text}（{seconds} 秒）")
+            slow = self.cfg["mode"] == "auto" and self.agent and self.agent.too_long()
+            tip = f"，按 {self.cfg['dislike']} 表示想太久" if slow else ""
+            self.thought.config(text=f"大肥魚在想：{text}（{seconds} 秒{tip}）")
 
     def show_thought(self, text):
         self.thought_at = (text[:120], time.time(), 0)
@@ -959,10 +964,10 @@ class App:
     def ask_update(self):
         from tkinter import messagebox
         if not messagebox.askokcancel(
-                "更新版本", f"目前版本是 {VERSION}。\n\n要前往網站檢查更新嗎？\n"
+                "更新版本", f"目前版本是 {VERSION}。\n\n要前往網站檢查更新嗎？檢查完網頁會自動關閉。\n"
                 "有新版時會自動下載，關閉大肥魚並完成更新。", parent=self.root):
             return
-        webbrowser.open(update.SITE)
+        webbrowser.open(update.site(VERSION))
         self.finish("準備更新")
         self.update_button.config(state="disabled")
         threading.Thread(target=self.fetch_update, daemon=True).start()

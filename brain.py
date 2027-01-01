@@ -176,6 +176,10 @@ class ScreenChanged(ValueError):
     """思考期間畫面變了，原本的想法不適用。"""
 
 
+class Hurry(TooSlow):
+    """玩家覺得想太久、沒有意義，要它直接決定。"""
+
+
 class Rethink(ValueError):
     """玩家不認同正在想的思路，重新想一次。"""
 
@@ -366,7 +370,7 @@ def _ask(model, system, user, schema, on_text, cancel, ctx):
                          {"role": "user", "content": user}]}
     cancel = cancel or threading.Event()
     limit, busy = getattr(on_text, "limit", None), getattr(on_text, "busy", None)
-    changed = getattr(on_text, "changed", None)
+    changed, hurry = getattr(on_text, "changed", None), getattr(on_text, "hurry", None)
     deadline = time.time() + limit if limit else None
     text = ""
     for _ in range(2):
@@ -379,6 +383,8 @@ def _ask(model, system, user, schema, on_text, cancel, ctx):
                     raise Finished("玩家停止")
                 if deadline and time.time() > deadline:
                     raise TooSlow("想太久")
+                if hurry and hurry():
+                    raise Hurry("玩家覺得想太久")  # 還沒說出任何想法時也有效
                 if busy and busy():
                     raise UserBusy("玩家正在操作")  # 不等模型說完，立刻待機
                 if changed and changed():
@@ -637,6 +643,18 @@ class Formulas:
         vote["up" if good else "down"] += 1
         data["votes"] = (votes + [vote])[-200:]
 
+    def slow(self, theme, kind, sig, change=0):
+        """玩家在類似畫面表示「想太久」的次數，0 到 3；用來縮短下次的思考。"""
+        records = self.of(theme).setdefault("slow", [])
+        found = next((r for r in records if r["kind"] == kind and (r["sig"] == sig or similar(r["sig"], sig) >= 0.6)), None)
+        if change and not found:
+            found = {"kind": kind, "sig": sig[:25], "n": 0}
+            records.append(found)
+            del records[:-100]
+        if change:
+            found["n"] = max(0, min(3, found["n"] + change))
+        return found["n"] if found else 0
+
     def vote_score(self, theme, sig, do):
         """這個畫面做這個動作的評價：正讚減倒讚，最多正負 3。"""
         total = sum(v["up"] - v["down"] for v in self.of(theme).get("votes", [])
@@ -839,6 +857,7 @@ class Agent:
         limit = cfg.get("max_minutes")
         self.deadline = time.time() + limit * 60 if limit else None
         self.rethink = False  # 玩家不認同正在想的思路
+        self.asking, self.hurry = None, False  # 正在問的題目；玩家覺得想太久
         self.keep_shot, self.expect_battle = keep_shot, False  # 保留戰鬥截圖；剛按下開始行動
         self.quiet, self.go_back = 0, False  # 多少步沒有實際進展；下一步要不要返回
         self.dead, self.counts, self.feedback = set(), {}, ""  # 這個畫面點了沒用的地方
@@ -863,14 +882,42 @@ class Agent:
     def vote(self, good):
         """玩家按下正讚或倒讚。回傳被評價的動作名稱，沒有動作則回傳空字串。"""
         latest = self.latest
+        if not good and self.too_long():  # 想了很久才按倒讚：嫌的是拖太久，不是那個想法
+            asking = self.asking
+            self.votes.append((False, {"kind": asking["kind"], "sig": asking["sig"], "did": "想太久", "why": "", "slow": True}))
+            return "想太久"
         if not latest:
             return ""
         self.votes.append((good, latest))
         return latest["why"][:30] or latest["did"]
 
+    def too_long(self):
+        """這一題是不是已經想了很久。"""
+        asking = self.asking
+        return bool(asking) and time.time() - asking["at"] >= asking["patience"]
+
+    def hurried(self):
+        self.count_votes()
+        hurry, self.hurry = self.hurry, False
+        return hurry
+
+    def question(self, kind, limit, system, prompt, schema, live):
+        """問 DeepSeek 一題。玩家在類似畫面嫌過太久，就少給一點時間。"""
+        sig = list(self.sig) if kind == "ui" else []
+        limit = max(min(limit, 12), limit * (1, 0.6, 0.4, 0.3)[self.formulas.slow(self.theme, kind, sig)])
+        live.limit, live.busy, live.hurry = limit, self.busy, self.hurried
+        self.hurry = False
+        self.asking = {"at": time.time(), "patience": min(20, limit / 2), "kind": kind, "sig": sig}
+        try:
+            return self.ask(self.cfg["model"], system, prompt, schema, live)
+        finally:
+            self.asking = None
+
     def consider(self, kind, text):
         """模型正在想：玩家可以直接評價目前的思路。不認同就停下來重新想一次。"""
         self.guard()
+        if self.hurried():
+            raise Hurry("玩家覺得想太久")
         if self.rethink:
             self.rethink = False
             raise Rethink("玩家不認同這個思路")
@@ -881,6 +928,15 @@ class Agent:
     def count_votes(self):
         while self.votes:
             good, latest = self.votes.pop(0)
+            if latest.get("slow"):
+                self.formulas.slow(self.theme, latest["kind"], latest["sig"], 1)
+                self.hurry = True
+                self.say("玩家覺得想太久、沒有意義，直接決定")
+                self.log.append({"screen": latest["sig"][:25], "did": "思考", "reason": "",
+                                 "result": "玩家覺得想太久、沒有意義；類似畫面要快點決定"})
+                continue
+            if good and latest.get("thinking") and self.formulas.slow(self.theme, latest["kind"], latest["sig"]):
+                self.formulas.slow(self.theme, latest["kind"], latest["sig"], -1)  # 認同這段思考，恢復一些時間
             self.formulas.judge(self.theme, latest, good)
             if latest["kind"] == "battle":
                 self.battle_score += 1 if good else -1
@@ -1132,9 +1188,8 @@ class Agent:
             self.consider("ui", text)
             if text:
                 self.think("選技能：" + text)
-        live.limit, live.busy = 60, self.busy
         try:
-            reply = self.ask(self.cfg["model"], PREP_SYSTEM, prompt, PREP_SCHEMA, live)
+            reply = self.question("ui", 60, PREP_SYSTEM, prompt, PREP_SCHEMA, live)
             for m, n in zip(choices, reply["skills"]):
                 if any(s["n"] == int(n) for s in m["skills"]):
                     m["want"] = int(n)
@@ -1810,9 +1865,9 @@ class Agent:
             self.consider("ui", text)
             if text:
                 self.think("選人：" + text)
-        live.limit, live.busy, live.changed = 40, self.busy, self.change_watch()
+        live.changed = self.change_watch()
         try:
-            reply = self.ask(self.cfg["model"], RECRUIT_SYSTEM, prompt, RECRUIT_SCHEMA, live)
+            reply = self.question("ui", 40, RECRUIT_SYSTEM, prompt, RECRUIT_SCHEMA, live)
             card, why = pool[int(reply["choice"])], str(reply["reason"])
             if int(reply["choice"]) < 0:
                 raise IndexError
@@ -1999,6 +2054,10 @@ class Agent:
             **view,
             "clickable": {str(i): label(it) for i, it in enumerate(choices)},
         }, self.room(SYSTEM), ("tried", "lessons", "method", "notes", "recent", "player_votes", "facts"))
+        short = fit({"goal": goal, "player_note": self.cfg.get("goal", ""),
+                     "feedback": self.feedback + "玩家覺得想太久沒有意義，直接選最合理的一項，reason 20 字以內",
+                     "info": view.get("info", [])[:8], "clickable": {str(i): label(it) for i, it in enumerate(choices)}},
+                    self.room(SYSTEM), ("info",))
         prefix = "剛才那裡沒反應，換個地方。" if self.feedback else ""
         self.think(prefix + "思考中…")
 
@@ -2006,11 +2065,18 @@ class Agent:
             self.consider("ui", text)
             if text:
                 self.think(prefix + text)
-        live.limit, live.busy, live.changed = 120, self.busy, self.change_watch()
+        live.changed = self.change_watch()
+        brief = self.formulas.slow(self.theme, "ui", self.sig) >= 2  # 常被嫌慢的畫面，一開始就用簡短的題目
         try:
-            reply = self.ask(self.cfg["model"], SYSTEM, prompt, ACTION_SCHEMA, live)
+            try:
+                reply = self.question("ui", 120, SYSTEM, short if brief else prompt, ACTION_SCHEMA, live)
+            except Hurry:
+                if brief:
+                    raise
+                self.think("你覺得想太久了，我直接決定，思考中…")
+                reply = self.question("ui", 30, SYSTEM, short, ACTION_SCHEMA, live)
         except TooSlow:
-            return self.rescue(items, "想了 2 分鐘還沒有結果")
+            return self.rescue(items, "想太久還沒有結果")
         action, target = str(reply["action"]), str(reply["target"]).strip()
         reason = str(reply.get("reason", ""))
         if action == "handback":
@@ -2242,9 +2308,8 @@ class Agent:
             self.consider("battle", text)
             if text:
                 self.think(title + text)
-        live.limit, live.busy = limit, self.busy
         try:
-            plan = self.ask(self.cfg["model"], DEPLOY_SYSTEM, prompt, DEPLOY_SCHEMA, live)
+            plan = self.question("battle", limit, DEPLOY_SYSTEM, prompt, DEPLOY_SCHEMA, live)
             slot, zone = int(plan["slot"]), str(plan["zone"])
             if not 0 <= slot < len(ready):
                 slot = cheap
