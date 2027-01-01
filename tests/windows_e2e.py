@@ -209,7 +209,8 @@ try:
         nudge(150 if i % 2 else -150)
         if pump(lambda: app.resting, 0.1):
             break
-    assert app.resting and "待機" in app.banner.cget("text"), "big movement did not trigger standby"
+    assert app.resting, "big movement did not trigger standby"
+    assert pump(lambda: "待機" in app.banner.cget("text"), 2), plain(app.banner.cget("text"))
     pump(lambda: False, 1)
     stamp = app.win.acted_at
     pump(lambda: False, 2.5)

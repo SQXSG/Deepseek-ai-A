@@ -777,10 +777,11 @@ class App:
         self.was_down = down
         if self.state == "running":
             self.check_votes()
-            self.refresh_banner()
         if self.state == "running" and self.user:
             resting = self.user.busy()
             self.resting = resting
+        if self.state == "running":
+            self.refresh_banner()
         while self.messages:
             kind, value, number = self.messages.pop(0)
             current = number == self.round and self.state == "running"
