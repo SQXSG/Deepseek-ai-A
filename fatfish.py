@@ -653,7 +653,7 @@ class App:
             self.place_overlay()
 
     def check_votes(self):
-        """自主學習時，玩家按正讚或倒讚評價剛才那一步；每 2 秒一次。"""
+        """自主學習時，玩家評價目前的思路（介面或作戰都可以）；每 2 秒一次。"""
         down = {k for k in ("like", "dislike") if self.win.key_down(HOTKEYS[self.cfg[k]])}
         fresh, self.vote_down = down - self.vote_down, down
         if not fresh or self.cfg["mode"] != "auto" or not self.agent or not self.win.is_front():
@@ -664,7 +664,7 @@ class App:
         did = self.agent.vote(good)
         if did:
             self.voted = time.time()
-            self.show_thought(f"收到{'正讚，以後照做' if good else '倒讚，以後不這樣做'}：{did}")
+            self.show_thought(f"收到，你{'認同' if good else '不太認同'}：{did}。我會當作參考")
         else:
             self.show_thought("還沒有動作可以評價")
 

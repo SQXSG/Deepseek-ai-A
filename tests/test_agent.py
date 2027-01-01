@@ -599,32 +599,100 @@ a = agent(Win(grey, lambda n, d: "n", "g"), [("click", "0")], formulas=f)
 a.run()
 assert "灰按鈕甲（灰暗）" not in b.json.loads(a.asked[0])["clickable"].values()
 
-# 倒讚：同樣的畫面不再這樣做；正讚：下次直接照做，不用問模型
-f = b.Formulas()
+# 評價是參考意見：不會變成固定動作，也不會禁止動作
 Q = {"q": [it("選項甲"), it("選項乙", 2, 2), it("說明", 3, 3)], "n": END}
-w = Win(Q, lambda n, d: "n", "q")
-a = agent(w, [("click", "0")], formulas=f)
-a.run()
-assert a.vote(False) == "點擊「選項甲」"
+
+
+def once(f, pick):
+    w = Win(Q, lambda n, d: "n", "q")
+    a = agent(w, [("click", pick)], formulas=f)
+    a.run()
+    return w, a
+
+
+f = b.Formulas()
+w, a = once(f, "選項甲")
+assert a.vote(False) == "r"
 a.count_votes()
-w = Win(Q, lambda n, d: "n", "q")
-a = agent(w, [("click", "0")], formulas=f)
-a.run()
+w, a = once(f, "選項甲")
 asked = b.json.loads(a.asked[0])
-assert w.did == ["選項乙"] and "選項甲" not in asked["clickable"].values() and asked["player_votes"] == ["錯誤：點擊「選項甲」"]
+assert "選項甲" in asked["clickable"].values() and w.did == ["選項甲"], "a single dislike must not ban the action"
+assert len(asked["player_votes"]) == 1 and asked["player_votes"][0].startswith("不認同（1 次）") and "想法：r" in asked["player_votes"][0]
+# 按錯了：再按一次正讚就抵銷
 a.vote(True)
 a.count_votes()
-w = Win(Q, lambda n, d: "n", "q")
-a = agent(w, [], formulas=b.Formulas(b.json.loads(b.json.dumps(f.data))))
-a.run()
-assert w.did == ["選項乙"] and not a.asked, "liked step was not reused"
+assert f.vote_score("歲的界園志異", a.sig, {"text": "选项甲"}) == 0 and f.advice("歲的界園志異", "ui", a.sig) == []
+
+# 正讚不會產生公式，DeepSeek 仍然自己想
+f = b.Formulas()
+w, a = once(f, "選項乙")
+before = b.json.dumps(f.of("歲的界園志異")["steps"])
+for _ in range(3):
+    a.vote(True)
+a.count_votes()
+assert b.json.dumps(f.of("歲的界園志異")["steps"]) == before
+w, a = once(f, "選項甲")
+assert len(a.asked) == 1 and w.did == ["選項甲"] and "認同（3 次）" in b.json.loads(a.asked[0])["player_votes"][0]
 assert agent(w, []).vote(True) == ""
-# 倒讚部署位置：同一張地圖不再放那裡
-f.judge("歲的界園志異", {"battle": b.base64.b64encode(bytes(2304)).decode(), "spot": [.25, .5], "did": "部署"}, False)
-w, a, _ = battle(lambda *x: {"reason": "r", "slot": 0, "zone": "door"})
+
+# 學過的公式被倒讚：不照公式，改成重新想；評價抵銷後又恢復
+f = b.Formulas()
+f.learn("歲的界園志異", "watch", b.signature(Q["q"]), "", {"text": "选项甲"})
+w, a = once(f, "選項乙")
+assert w.did == ["選項甲"] and not a.asked
+a.vote(False)
+a.count_votes()
+w, a = once(f, "選項乙")
+assert w.did == ["選項乙"] and len(a.asked) == 1
+
+# 還在想的時候就能評價：倒讚會停下來重新想一次
+f = b.Formulas()
+w = Win(Q, lambda n, d: "n", "q")
+a = agent(w, [], formulas=f)
+rounds = []
+
+
+def musing(model, system, user, schema, live=None):
+    rounds.append(user)
+    live("先點選項甲")
+    if len(rounds) == 1:
+        a.vote(False)
+        live("先點選項甲看看")
+    return {"reason": "改點乙", "action": "click", "target": "選項乙"}
+
+
+a.ask = musing
+a.run()
+assert len(rounds) == 2 and w.did == ["選項乙"] and "先點選項甲" in rounds[1], w.did
+
+# 部署位置的評價只影響優先順序：倒讚一次換相近的格子，沒有別的選擇時仍會使用
+near = {"blue": [.2, .5], "red": [.8, .5], "votes": [{"to": [.25, .5], "score": -1}]}
+pick = b.Agent.choose_spot
+assert pick([[.25, .5], [.2, .6]], "door", near, []) == [.2, .6]
+assert pick([[.25, .5], [.6, .4]], "door", near, []) == [.25, .5]
+near["votes"][0]["score"] = 0
+assert pick([[.25, .5], [.2, .6]], "door", near, []) == [.25, .5]
+# 作戰中的評價會提供給下一次部署思考
+blank = b.base64.b64encode(bytes(2304)).decode()
+f.judge("歲的界園志異", {"kind": "battle", "sig": [], "do": None, "map": blank, "spot": [.25, .5],
+                       "did": "部署到藍門前", "why": "先守住門"}, True)
+told = []
+w, a, _ = battle(lambda m, s, u, c, live=None: told.append(b.json.loads(u)) or {"reason": "r", "slot": 0, "zone": "door"})
 a.formulas = f
 a.fight(a.look())
-assert all(d[1][0] != [.25, .5] for d in w.did if isinstance(d, tuple)), w.did
+assert told[0]["player_votes"] == ["認同（1 次）｜想法：先守住門｜做法：部署到藍門前"], told[0]
+
+# 1.4.0 的絕對評價會改回參考意見
+sig = b.signature(Q["q"])
+old = {"歲的界園志異": {"battles": [], "avoid": [{"map": blank, "to": [.3, .3]}],
+       "steps": [{"mode": "watch", "sig": sig, "last": "", "do": {"text": "选项甲"}, "ok": 3, "bad": 0},
+                 {"mode": "auto", "sig": sig, "last": "", "do": {"text": "选项乙"}, "ok": 2, "bad": 4}],
+       "votes": [{"sig": sig, "do": {"text": "选项甲"}, "good": True, "did": "點擊「選項甲」"},
+                 {"sig": sig, "do": {"text": "选项乙"}, "good": False, "did": "點擊「選項乙」"}]}}
+f = b.Formulas(old)
+d = f.of("歲的界園志異")
+assert [(s["do"]["text"], s["bad"]) for s in d["steps"]] == [("选项乙", 0)] and "avoid" not in d and d["spots"][0]["score"] == -1
+assert [(v["up"], v["down"]) for v in d["votes"]] == [(1, 0), (0, 1)] and len(f.advice("歲的界園志異", "ui", sig)) == 2
 
 # 看到的畫面：灰暗判斷與預覽圖
 im = P.new("RGB", (1920, 1080), (20, 60, 55))

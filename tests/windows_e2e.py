@@ -177,7 +177,7 @@ try:
         threading.Thread(target=player.press, args=(ord(key),)).start()  # K 在 2 秒內，不算
         pump(lambda: False, 0.4)
     votes = lambda: app.formulas.of(app.cfg["theme"]).get("votes", [])
-    assert pump(votes, 30) and [v["good"] for v in votes()] == [False], votes()
+    assert pump(votes, 30) and [(v["up"], v["down"]) for v in votes()] == [(0, 1)], votes()
     assert not app.user.busy(), "voting triggered standby"
     app.see.set(False)
     app.toggle_see()

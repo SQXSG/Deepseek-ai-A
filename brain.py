@@ -68,7 +68,11 @@ SYSTEM = """你是《明日方舟》集成戰略的操作代理，正在控制�
 - wait：等待畫面變化，target 留空
 - handback：交還給玩家，target 填原因
 標示（灰暗）的文字，遊戲通常用來表示現在不能按；dim_record 是過去點灰暗文字的結果，請參考它學習。
-優先選沒有標示灰暗的。player_votes 是玩家對你先前動作的評價，錯的不要再做。
+優先選沒有標示灰暗的。
+player_votes 是玩家對你先前思路的評價，是參考意見，不是命令，玩家也可能按錯或看錯：
+- 認同：學習那個想法的判斷方式，用在類似的情況，不要照抄動作
+- 不認同：重新考慮那個想法，想想有沒有更好的選擇；如果現在的情況不同，或仍是最合理的，還是可以做
+次數越多越值得重視。一律以目前畫面的判斷為主。
 clickable 裡的「圖示」是沒有文字的按鈕，確認用的 ✓ 通常在說明文字下方。
 點過沒反應的地方會從 clickable 移除；feedback 有內容時，一定要改點其他地方。
 規則：只進行 theme 指定的主題，依照 goal 行動。只根據提供的文字判斷，不可編造。
@@ -96,6 +100,7 @@ LESSON_SCHEMA = {
 
 DEPLOY_SYSTEM = """你在《明日方舟》作戰中，負責決定下一位要部署的幹員。遊戲通常已暫停。
 你看不到圖片。slots 是費用足夠的幹員（只知道費用），deployed 是已部署的位置種類。
+player_votes 是玩家對你先前思路的評價，只是參考，可能有誤，學習其中的判斷方式就好。
 zone 選一個：
 - door：藍門前，阻擋快要進門的敵人。還沒有人守藍門，或 emergency 為 true 時必選
 - front：靠近紅門，提早攔截
@@ -119,6 +124,10 @@ METHOD_SCHEMA = {
 
 class Handback(Exception):
     """停止操作，把控制權還給玩家。"""
+
+
+class Rethink(ValueError):
+    """玩家不認同正在想的思路，重新想一次。"""
 
 
 class UserBusy(Handback):
@@ -352,6 +361,23 @@ class Formulas:
                 step["sig"] = sorted({simple(t) for t in step["sig"]})
                 if "text" in step["do"]:
                     step["do"]["text"] = simple(step["do"]["text"])
+            self.soften(theme)
+
+    @staticmethod
+    def soften(theme):
+        """1.4.0 的評價太絕對（直接變成公式或禁止），改回參考意見。"""
+        for v in [v for v in theme.get("votes", []) if "good" in v]:
+            for step in list(theme["steps"]):
+                if not same_action(step["do"], v["do"]):
+                    continue
+                if v["good"] and step["mode"] == "watch" and step["sig"] == v["sig"] and step["ok"] >= 3:
+                    theme["steps"].remove(step)  # 由正讚產生的固定動作
+                elif not v["good"] and similar(step["sig"], v["sig"]) >= 0.75:
+                    step["bad"] = max(0, step["bad"] - step["ok"] - 2)
+            good = v.pop("good")
+            v.update(kind="ui", why="", up=int(good), down=int(not good))
+        for a in theme.pop("avoid", []):
+            theme.setdefault("spots", []).append({"map": a["map"], "to": a["to"], "score": -1})
 
     def of(self, theme):
         return self.data.setdefault(theme, {"steps": [], "battles": []})
@@ -388,32 +414,43 @@ class Formulas:
             steps.remove(min(steps[:-50], key=lambda s: s["ok"] - s["bad"]))
 
     def judge(self, theme, latest, good):
-        """玩家的正讚或倒讚：正讚立刻變成可信的公式，倒讚以後不再這樣做。"""
+        """玩家對某個思路的評價。只累計正反次數當參考，不會變成固定動作，也不會禁止任何動作。"""
         data = self.of(theme)
-        if "battle" in latest:
-            if not good:
-                data.setdefault("avoid", []).append({"map": latest["battle"], "to": latest["spot"]})
-                data["avoid"] = data["avoid"][-60:]
-            return
-        sig, do, last = latest["sig"], clean(latest["do"]), latest["last"]
-        votes = [v for v in data.get("votes", [])
-                 if not (same_action(v["do"], do) and similar(v["sig"], sig) >= 0.75)]
-        data["votes"] = (votes + [{"sig": sig, "do": do, "good": good, "did": latest["did"]}])[-200:]
-        for step in data["steps"]:
-            if same_action(step["do"], do) and similar(step["sig"], sig) >= 0.75:
-                if good:
-                    step["bad"] = 0
-                else:
-                    step["bad"] += step["ok"] + 2
-        if good and not latest["rule"]:
-            self.learn(theme, "watch", sig, last, do)
-            for step in data["steps"]:
-                if step["mode"] == "watch" and step["do"] == do and similar(step["sig"], sig) >= 0.85:
-                    step["ok"] += 2
+        if latest.get("spot"):
+            near = next((s for s in data.setdefault("spots", []) if same_map(s["map"], latest["map"])
+                         and abs(s["to"][0] - latest["spot"][0]) + abs(s["to"][1] - latest["spot"][1]) < 0.045), None)
+            if not near:
+                near = {"map": latest["map"], "to": latest["spot"], "score": 0}
+                data["spots"] = data["spots"][-60:] + [near]
+            near["score"] = max(-3, min(3, near["score"] + (1 if good else -1)))
+        votes, do = data.setdefault("votes", []), clean(latest.get("do") or {})
+        vote = next((v for v in votes if v["kind"] == latest["kind"] and v["did"] == latest["did"]
+                     and similar(v["sig"], latest["sig"]) >= 0.75 and (do or v["why"] == latest["why"])), None)
+        if vote:
+            votes.remove(vote)  # 移到最後，代表最近評價過
+        else:
+            vote = {"kind": latest["kind"], "sig": latest["sig"], "do": do, "did": latest["did"], "up": 0, "down": 0}
+        vote["why"] = latest["why"][:80] or vote.get("why", "")
+        vote["up" if good else "down"] += 1
+        data["votes"] = (votes + [vote])[-200:]
 
-    def disliked(self, theme, sig, do):
-        return any(not v["good"] and same_action(v["do"], do) and similar(v["sig"], sig) >= 0.75
-                   for v in self.of(theme).get("votes", []))
+    def vote_score(self, theme, sig, do):
+        """這個畫面做這個動作的評價：正讚減倒讚，最多正負 3。"""
+        total = sum(v["up"] - v["down"] for v in self.of(theme).get("votes", [])
+                    if v["do"] and same_action(v["do"], do) and similar(v["sig"], sig) >= 0.75)
+        return max(-3, min(3, total))
+
+    def advice(self, theme, kind, sig, limit=6):
+        """給模型參考的評價，和目前畫面越像、越近期的越優先。"""
+        votes = [v for v in self.of(theme).get("votes", []) if v["kind"] == kind and v["up"] != v["down"]]
+        votes = sorted(enumerate(votes), key=lambda x: (round(similar(x[1]["sig"], sig), 1), x[0]))[-limit:]
+        out = []
+        for _, v in reversed(votes):
+            good, times = v["up"] > v["down"], abs(v["up"] - v["down"])
+            where = "、".join(v["sig"][:3])
+            out.append(f"{'認同' if good else '不認同'}（{times} 次）"
+                       + (f"｜畫面：{where}" if where else "") + f"｜想法：{v['why'] or '無'}｜做法：{v['did']}")
+        return out
 
     def dim_record(self, theme, worked=None):
         """點灰暗文字的經驗：試過幾次、有效幾次。"""
@@ -567,7 +604,8 @@ class Agent:
         self.find_back, self.start_ready = back, ready
         self.find_doors, self.find_tiles, self.motion = doors, tiles, motion
         self.dims, self.show, self.mark = dims, show, None  # 灰暗判斷；給玩家看的畫面；上次點的位置
-        self.latest, self.votes, self.sig, self.battle_bad = None, [], [], False
+        self.latest, self.votes, self.sig, self.battle_score = None, [], [], 0
+        self.rethink = False  # 玩家不認同正在想的思路
         self.keep_shot, self.expect_battle = keep_shot, False  # 保留戰鬥截圖；剛按下開始行動
         self.quiet, self.go_back = 0, False  # 多少步沒有實際進展；下一步要不要返回
         self.dead, self.counts, self.feedback = set(), {}, ""  # 這個畫面點了沒用的地方
@@ -595,17 +633,28 @@ class Agent:
         if not latest:
             return ""
         self.votes.append((good, latest))
-        return latest["did"]
+        return latest["why"][:30] or latest["did"]
+
+    def consider(self, kind, text):
+        """模型正在想：玩家可以直接評價目前的思路。不認同就停下來重新想一次。"""
+        self.guard()
+        if self.rethink:
+            self.rethink = False
+            raise Rethink("玩家不認同這個思路")
+        if text:
+            self.latest = {"kind": kind, "sig": self.sig if kind == "ui" else [], "do": None,
+                           "did": "還在想", "why": text, "thinking": True}
 
     def count_votes(self):
         while self.votes:
             good, latest = self.votes.pop(0)
             self.formulas.judge(self.theme, latest, good)
-            if not good and "battle" in latest:
-                self.battle_bad = True
-            self.say(f"玩家{'正讚' if good else '倒讚'}：{latest['did']}")
-            self.log.append({"screen": latest.get("sig", [])[:25], "did": latest["did"],
-                             "reason": "玩家評價", "result": "正確" if good else "錯誤，不要再這樣做"})
+            if latest["kind"] == "battle":
+                self.battle_score += 1 if good else -1
+            self.rethink = not good and latest.get("thinking", False) and latest is self.latest
+            self.say(f"玩家{'認同' if good else '不認同'}：{latest['why'][:40] or latest['did']}")
+            self.log.append({"screen": latest["sig"][:25], "did": latest["did"], "reason": latest["why"],
+                             "result": f"玩家{'認同' if good else '不認同'}這個思路（參考，可能誤按）"})
 
     def guard(self):
         self.count_votes()
@@ -641,8 +690,6 @@ class Agent:
 
     def is_dead(self, do):
         key = self.key_of(do)
-        if self.formulas.disliked(self.theme, self.sig, do):
-            return True  # 玩家說過這樣不對
         return key in self.dead or self.banned.get((self.place, key), 0) > self.steps
 
     @staticmethod
@@ -1010,11 +1057,14 @@ class Agent:
                 self.standby(items)
                 items = self.look()
                 continue
+            except Rethink:
+                self.think("你不認同這個想法，我重新想想")
+                self.say("重新想一次")
+                continue
             except (ValueError, KeyError, TypeError):
                 did, reason, error, do = "無", "", "回覆格式錯誤", None
             if do:
-                self.latest = {"sig": signature(items), "last": self.last, "do": do, "did": did,
-                               "rule": bool({"invest", "choice", "rule"} & set(do))}
+                self.latest = {"kind": "ui", "sig": signature(items), "do": do, "did": did, "why": reason}
             try:
                 self.settle()
                 after = self.look()
@@ -1081,6 +1131,8 @@ class Agent:
         if step:
             return step
         rule = self.choice_rule(items)
+        if rule and self.formulas.vote_score(self.theme, self.sig, rule[1]) <= -2:
+            rule = None  # 多次不認同內建的選擇，改由 DeepSeek 判斷
         if rule:
             why, do, target = rule
             did = f"點擊「{target['text']}」"
@@ -1106,6 +1158,9 @@ class Agent:
                 continue
             if "pos" in do and self.on_map(items) and do["pos"][1] > 0.88:
                 self.used.add(id(step))  # 舊版學到的「點編隊」不再使用
+                continue
+            if self.formulas.vote_score(self.theme, sig, do) < 0:
+                self.used.add(id(step))  # 玩家不太認同：不照公式，交給 DeepSeek 重新想
                 continue
             if do.get("quit") and not (self.mode == "money" and self.deposit_done):
                 self.used.add(id(step))
@@ -1376,8 +1431,7 @@ class Agent:
             "goal": goal, "player_note": self.cfg.get("goal", ""),
             "feedback": self.feedback,
             "dim_record": "點過 {tried} 次，有效 {worked} 次".format(**self.formulas.dim_record(self.theme)),
-            "player_votes": [("正確：" if v["good"] else "錯誤：") + v["did"]
-                             for v in self.formulas.of(self.theme).get("votes", [])[-8:]],
+            "player_votes": self.formulas.advice(self.theme, "ui", self.sig),
             "lessons": self.lessons, "recent": self.log[-6:],
             "screen": [it["text"] for it in items],
             "clickable": {str(i): it.get("show", it["text"]) + ("（灰暗）" if it.get("dim") else "")
@@ -1387,7 +1441,7 @@ class Agent:
         self.think(prefix + "思考中…")
 
         def live(text):
-            self.guard()  # 按下快捷鍵時，不必等模型說完
+            self.consider("ui", text)
             if text:
                 self.think(prefix + text)
         reply = self.ask(self.cfg["model"], SYSTEM, prompt, ACTION_SCHEMA, live)
@@ -1432,7 +1486,7 @@ class Agent:
         """模型有時會回答選項的文字而不是編號，換算回編號。"""
         if target.isdecimal():
             return target
-        name = simple(re.sub(r"^\s*\d+\s*[:：.、]\s*", "", target).strip("「」\"' ").replace("（灰暗）", ""))
+        name = simple(re.sub(r"^\s*\d+\s*[:：.、]\s*", "", target).strip("「」\"' ").split("（灰暗）")[0])
         for i, c in enumerate(choices):
             if name and name in (simple(c["text"]), simple(c.get("show", ""))):
                 return str(i)
@@ -1546,11 +1600,12 @@ class Agent:
         prompt = json.dumps({
             "emergency": emergency, "cost": cost, "life": life,
             "slots": {str(i): s["cost"] for i, s in enumerate(ready)},
-            "deployed": [ZONES[z] for z in zones], "facts": TIPS.get(self.theme, "")[:80]}, ensure_ascii=False)
+            "deployed": [ZONES[z] for z in zones],
+            "player_votes": self.formulas.advice(self.theme, "battle", [], 4), "facts": TIPS.get(self.theme, "")[:80]}, ensure_ascii=False)
         title = "緊急！" if emergency else "作戰思考："
 
         def live(text):
-            self.guard()
+            self.consider("battle", text)
             if text:
                 self.think(title + text)
         live.limit = limit
@@ -1562,6 +1617,9 @@ class Agent:
             if emergency or zone not in (*ZONES, "wait") or (zone == "wait" and "door" not in zones):
                 zone = "door"  # 藍門沒人守時不能等
             return slot, zone, str(plan.get("reason", ""))
+        except Rethink:
+            self.say("你不認同這個想法，換成基本規則")
+            return backup
         except (ValueError, KeyError, TypeError):
             self.say("想太久了，先用基本規則部署")
             return backup
@@ -1576,11 +1634,15 @@ class Agent:
 
         def far(p, q):
             return ((p[0] - q[0]) ** 2 + ((p[1] - q[1]) * 0.56) ** 2) ** 0.5
+
+        def taste(p):
+            """玩家的評價換算成距離：倒讚一次約等於遠半格，正讚一次約等於近半格。"""
+            return -0.03 * sum(v["score"] for v in doors.get("votes", []) if far(p, v["to"]) < 0.035)
         if zone == "front" and red:
-            return min(free, key=lambda p: far(p, red))
+            return min(free, key=lambda p: far(p, red) + taste(p))
         if zone == "rear" and blue:
-            return min(free, key=lambda p: abs(far(p, blue) - 0.13))
-        return min(free, key=lambda p: far(p, blue or [0.5, 0.45]))
+            return min(free, key=lambda p: abs(far(p, blue) - 0.13) + taste(p))
+        return min(free, key=lambda p: far(p, blue or [0.5, 0.45]) + taste(p))
 
     @staticmethod
     def aim_from(spot, doors):
@@ -1596,14 +1658,15 @@ class Agent:
         """自己打：暫停思考 → 解除 → 找能放的格子部署；敵人靠近藍門時緊急處理。"""
         use_pause = self.cfg.get("pause_think", True)
         start, paused, events, deployed = time.time(), 0.0, [], []
-        # 玩家倒讚過的位置不再放
-        bad = [a["to"] for a in self.formulas.of(self.theme).get("avoid", []) if same_map(a["map"], thumb)]
-        self.battle_bad = False
+        bad, self.battle_score = [], 0
+        # 玩家對部署位置的評價，只會讓那一格比較優先或比較後面
+        doors_votes = [s for s in self.formulas.of(self.theme).get("spots", []) if same_map(s["map"], thumb)]
         began = time.time()
         stopped = bool(use_pause and self.pause(True))  # 一進戰鬥就先暫停，再慢慢讀畫面
         if use_pause and not stopped:
             self.say("暫停沒有成功，改為邊打邊想")
         doors = self.find_doors(self.image)
+        doors["votes"] = doors_votes
         self.keep_shot(self.image, "start")
         tiles = self.formulas.tiles(self.theme, thumb)
         self.say(f"沒有現成公式，自己試。藍門：{'找到' if doors.get('blue') else '沒找到'}，"
@@ -1649,7 +1712,8 @@ class Agent:
                             events += [{"t": max(0.0, at - 1.2), "from": done["from"], "to": done["to"], "dur": 0.3},
                                        {"t": max(0.5, at - 0.6), "from": done["to"], "to": done["aim"], "dur": 0.2}]
                             deployed.append({"zone": zone, "to": done["to"]})
-                            self.latest = {"battle": thumb, "spot": done["to"], "did": f"部署到{ZONES[zone]}"}
+                            self.latest = {"kind": "battle", "sig": [], "do": None, "map": thumb, "spot": done["to"],
+                                           "did": f"部署到{ZONES[zone]}", "why": reason}
                             self.note(items, f"部署到{ZONES[zone]}", reason, "成功")
                             alarm = False
                             empty.clear()
@@ -1690,9 +1754,9 @@ class Agent:
                 still = 0
         lost = max(0, full - life) if full is not None and life is not None else 0
         if deployed:
-            self.formulas.add_battle(self.theme, thumb, events, "", lost or int(self.battle_bad))
+            self.formulas.add_battle(self.theme, thumb, events, "", lost or int(self.battle_score < 0))
             self.say(f"這場部署了 {len(deployed)} 位，扣 {lost} 點生命" +
-                     ("，下次換別的打法" if lost or self.battle_bad else "，記成公式"))
+                     ("，下次試別的打法" if lost or self.battle_score < 0 else "，記成公式"))
 
     def put_down(self, card, zone, doors, tiles, deployed, bad, left, reason):
         """拿起幹員，看哪些格子發亮，放到合適的位置。最多試 3 格。"""
@@ -1738,6 +1802,7 @@ class Agent:
         if len(self.log) < 3:
             return self.lessons
         system = ("你是《明日方舟》集成戰略教練。根據操作紀錄更新經驗，寫成「遇到什麼畫面時，應該做什麼」。"
+                  "玩家的認同與不認同是參考意見，學習背後的判斷方式，不要寫成固定動作或絕對禁止。"
                   "只根據紀錄，不可編造；合併重複內容，刪除被推翻的經驗，最多 20 條，用繁體中文。")
         user = json.dumps({"theme": self.theme, "mode": MODES[self.mode][0],
                            "lessons": self.lessons, "log": self.log[-30:]}, ensure_ascii=False)
