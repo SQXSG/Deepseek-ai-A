@@ -95,3 +95,61 @@ def moved(a, b):
     from PIL import ImageChops
     a, b = (im.convert("L").resize((480, 270)) for im in (a, b))
     return sum(ImageChops.difference(a, b).histogram()[24:]) >= 6
+
+
+def find_doors(image):
+    """找藍門（要守的）與紅門（敵人出口）。回傳比例座標，找不到為 None。"""
+    import cv2
+    import numpy as np
+    rgb = np.asarray(image.convert("RGB")).astype("int16")
+    height, width = rgb.shape[:2]
+    red, green, blue = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+    masks = {"blue": (blue > 150) & (blue - red > 80) & (blue - green > 25),
+             "red": (red > 150) & (red - green > 90) & (red - blue > 70)}
+    out = {}
+    for name, mask in masks.items():
+        mask = mask.astype("uint8")
+        mask[:int(height * 0.12)] = 0  # 上方資訊列
+        mask[int(height * 0.76):] = 0  # 下方幹員列
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((9, 9), "uint8"))
+        count, _, stats, centers = cv2.connectedComponentsWithStats(mask)
+        sizes = [(int(stats[i][4]), i) for i in range(1, count)
+                 if 0.0004 < stats[i][4] / (width * height) < 0.03
+                 and 0.3 < stats[i][2] / max(stats[i][3], 1) < 3]
+        out[name] = None
+        if sizes:
+            x, y = centers[max(sizes)[1]]
+            out[name] = [round(float(x) / width, 3), round(float(y) / height, 3)]
+    return out
+
+
+def green_tiles(image, limit=24):
+    """拿起幹員時，遊戲會把能部署的格子標成綠色。回傳各格中心的比例座標。"""
+    import cv2
+    import numpy as np
+    rgb = np.asarray(image.convert("RGB")).astype("int16")
+    height, width = rgb.shape[:2]
+    red, green, blue = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+    mask = ((green > 90) & (green - red > 28) & (green - blue > 18)).astype("uint8")
+    mask[:int(height * 0.12)] = 0
+    mask[int(height * 0.78):] = 0
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((5, 5), "uint8"))
+    depth = cv2.distanceTransform(mask, cv2.DIST_L2, 5)
+    out, gap = [], int(width * 0.045)
+    while len(out) < limit:
+        _, best, _, (x, y) = cv2.minMaxLoc(depth)
+        if best < width * 0.011:
+            break
+        out.append([round(x / width, 3), round(y / height, 3)])
+        cv2.circle(depth, (x, y), gap, 0, -1)
+    return out
+
+
+def motion_near(a, b, spot):
+    """某個位置附近的變化量（0 到 1），用來發現敵人靠近藍門。"""
+    from PIL import ImageChops
+    width, height = a.size
+    box = (max(0, int((spot[0] - 0.09) * width)), max(0, int((spot[1] - 0.13) * height)),
+           min(width, int((spot[0] + 0.09) * width)), min(height, int((spot[1] + 0.13) * height)))
+    diff = ImageChops.difference(a.crop(box).convert("L"), b.crop(box).convert("L")).histogram()
+    return sum(diff[28:]) / max(sum(diff), 1)

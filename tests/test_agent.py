@@ -280,49 +280,116 @@ a = agent(w, [], rescue=8)
 a.ask = stubborn
 assert "充值" in a.run() and a.spins == 1 and len(w.did) <= 14, w.did
 
-# 地圖學過、幹員不同：暫停思考後部署，成功的位置存成公式
-f = b.Formulas()
-f.add_battle("歲的界園志異", b.base64.b64encode(bytes(1920) + bytes([200] * 384)).decode(),
-             [{"t": 1, "from": [.5, .9], "to": [.4, .4], "dur": .2}, {"t": 2, "from": [.4, .4], "to": [.6, .4], "dur": .1}])
-
-
+# 陌生的戰場：暫停思考、自己找格子、緊急處理
 class Field(Win):
-    paused, left = False, 8
+    """假戰場：暫停時不能部署；部署兩位後結束。"""
+    paused, left, life, looks = False, 2, 14, 0
 
     def capture(self):
-        if self.left < 8:
-            self.waits = getattr(self, "waits", 0) + 1
-        if getattr(self, "waits", 0) > 4:
+        self.looks += not self.paused
+        if self.left <= 0 and self.looks > self.end:
             return Img([it("地图")])
-        return Img([it(f"剩余可放置角色{self.left}", 900, 850), it("12", 500, 860), it("30", 700, 860), it("15", 950, 700)])
+        return Img([it(f"剩餘可放置角色{self.left}", 900, 850), it("12", 500, 860), it("30", 700, 860),
+                    it("15", 950, 700), it(str(self.life), 560, 40)])
 
     def press(self, vk):
         self.did.append(vk)
-        self.paused = not self.paused
+        if vk == 0x20:
+            self.paused = not self.paused
 
-    def drag(self, a, c, d):
+    def deploy(self, card, pick):
         assert not self.paused, "deployed while paused"
-        self.did.append(("drag", a, c))
-        if a[1] > .8:
+        spot = pick(self.capture())
+        self.did.append((card[0], spot))
+        if spot and spot[0] not in self.walls:
             self.left -= 1
+            self.end = self.looks + 12
 
 
-w = Field(None, None, 0)
-a = agent(w, [], formulas=f)
-a.moving, a.thumb = lambda x, y: not w.paused, lambda im: b.base64.b64encode(bytes(2304)).decode()
+DOORS = {"blue": [.2, .5], "red": [.8, .5]}
+GREEN = [[.6, .4], [.25, .5], [.33, .6]]
+
+
+def battle(ask, walls=(), **kw):
+    w = Field(None, None, 0)
+    w.walls, w.end = list(walls), 0
+    f = b.Formulas()
+    a = agent(w, [], formulas=f, doors=lambda im: DOORS, tiles=lambda im: GREEN, motion=lambda *x: 0, **kw)
+    a.moving, a.thumb = lambda x, y: not w.paused, lambda im: b.base64.b64encode(bytes(2304)).decode()
+    a.ask, a.said = ask, []
+    a.say = a.said.append
+    return w, a, f
+
+
 asks = []
 
 
 def plan(model, system, user, schema, live=None):
-    assert w.paused, "thought without pausing"
-    asks.append(user)
-    return {"reason": "r", "action": "deploy", "slot": 0, "tile": 0}
+    assert w.paused and live.limit, "thought without pausing"
+    asks.append(b.json.loads(user))
+    return {"reason": "r", "slot": 0, "zone": "wait" if len(asks) == 1 else "rear"}
 
 
-a.ask = plan
+w, a, f = battle(plan)
 a.fight(a.look())
-assert w.did == [0x20, 0x20, ("drag", [.5, .92], [.4, .4]), ("drag", [.4, .4], [.6, .4])], w.did
-assert '"slots": {"0": 12}' in asks[0] and f.count("歲的界園志異")[1] == 2
+drops = [d for d in w.did if isinstance(d, tuple)]
+assert w.did[:2] == [0x20, 0x20] and asks[0]["slots"] == {"0": 12}, w.did
+# 第一位一定守藍門（說 wait 也一樣），第二位放後方；都朝紅門
+assert drops == [(.5, ([.25, .5], [.39, .5])), (.5, ([.33, .6], [.47, .6]))], drops
+assert f.count("歲的界園志異")[1] == 1 and f.battle("歲的界園志異", a.thumb(None))
+
+# 模型太慢：改用基本規則，仍然會部署；放不下的格子會換一格
+def late(*x):
+    raise ValueError("想太久")
+
+
+w, a, f = battle(late, walls=[[.25, .5]])
+a.fight(a.look())
+drops = [d[1][0] for d in w.did if isinstance(d, tuple)]
+assert drops[:2] == [[.25, .5], [.33, .6]] and w.left == 0, drops
+
+# 扣血就進入緊急處理：暫停後一定守藍門；扣過血的打法不會變成公式
+seen = []
+
+
+def hurt(model, system, user, schema, live=None):
+    seen.append(b.json.loads(user)["emergency"])
+    w.life = 13
+    return {"reason": "r", "slot": 0, "zone": "rear" if seen[-1] else "front"}
+
+
+w, a, f = battle(hurt)
+a.fight(a.look())
+assert seen == [False, True] and any("緊急" in t for t in a.said), (seen, a.said)
+assert [d[1][0] for d in w.did if isinstance(d, tuple)] == [[.6, .4], [.25, .5]], w.did
+assert f.count("歲的界園志異")[1] == 1 and f.battle("歲的界園志異", a.thumb(None)) is None
+
+# 敵人靠近藍門（附近突然有動靜）也會觸發
+w, a, f = battle(lambda *x: {"reason": "r", "slot": 0, "zone": "rear"})
+w.left, ticks = 0, iter([0, 0, 0, .3] + [0] * 99)
+w.end, a.motion = 9, lambda *x: next(ticks)
+a.command(a.look(), a.thumb(None), "")
+assert any("靠近藍門" in t for t in a.said), a.said
+
+# 讀不到「可放置角色」時，剛按下開始行動、上方有敵人數，也算進入戰鬥
+a = agent(Win({"x": [it("0/34", 470, 40), it("14", 560, 40)]}, None, "x"), [])
+items = a.look()
+assert not a.fighting(items)
+a.expect_battle = True
+assert a.fighting(items)
+
+# 藍門、紅門與綠色格子的辨識
+from PIL import Image as P, ImageDraw
+import vision
+im = P.new("RGB", (1920, 1080), (85, 88, 92))
+d = ImageDraw.Draw(im)
+d.rectangle((250, 450, 360, 560), fill=(32, 96, 255))
+d.rectangle((1500, 450, 1610, 560), fill=(255, 48, 32))
+doors = vision.find_doors(im)
+assert abs(doors["blue"][0] - .159) < .01 and abs(doors["red"][0] - .81) < .01 and vision.green_tiles(im) == []
+d.rectangle((500, 450, 730, 560), fill=(48, 192, 80))  # 兩格相連
+d.rectangle((900, 300, 1010, 410), fill=(48, 192, 80))
+assert len(vision.green_tiles(im)) >= 3, vision.green_tiles(im)
 
 # 一輪結束會記錄成績，三輪後整理方法
 a = agent(Win(S, None, "a"), [], mode="money")

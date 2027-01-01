@@ -22,6 +22,7 @@ fatfish.DATA.mkdir(parents=True)
 brain.BATTLE_WORD = "DEPLOY"
 asked = []
 slow = threading.Event()
+field, plans = tmp / "field", []
 
 
 class Ollama(http.server.BaseHTTPRequestHandler):
@@ -34,6 +35,10 @@ class Ollama(http.server.BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if "lessons" in body["format"]["properties"]:
             out = {"lessons": ["看到 START 時點擊它"]}
+        elif "zone" in body["format"]["properties"]:
+            plans.append(field.read_text().split()[-1] if field.exists() else "none")
+            time.sleep(1.5)
+            out = {"reason": "GUARD FIRST", "slot": 0, "zone": "door" if len(plans) == 1 else "rear"}
         else:
             asked.append(json.loads(body["messages"][1]["content"]))
             if slow.is_set():
@@ -75,8 +80,8 @@ def pump(until, seconds):
     return False
 
 
-def begin(mode, mark):
-    game = subprocess.Popen([sys.executable, str(root_dir / "tests/fake_game.py"), str(mark)])
+def begin(mode, mark, script="fake_game.py"):
+    game = subprocess.Popen([sys.executable, str(root_dir / "tests" / script), str(mark)])
     app.mode.set(mode)
     app.save_settings()
     assert app.cfg["mode"] == mode
@@ -187,6 +192,22 @@ try:
     assert app.formulas.count(app.cfg["theme"]) == (0, 0) and app.lessons == []
     assert json.loads((fatfish.DATA / "backup/formulas.json").read_text(encoding="utf-8"))
     assert fatfish.CONFIG_FILE.exists()
+    # 5. 陌生的戰場：先暫停思考，再自己找綠色格子部署，方向朝紅門
+    game = begin("auto", field, "fake_battle.py")
+    assert pump(lambda: field.exists() and field.read_text().count("aim") == 2, 90), \
+        field.read_text() if field.exists() else "nothing happened"
+    pump(lambda: False, 8)
+    app.finish("test")
+    game.kill()
+    print("battle", field.read_text().split("\n"), plans)
+    moves = field.read_text().split("\n")
+    assert moves[0] == "pause", "did not pause first"
+    assert plans[0] == "pause", "was not paused while thinking"
+    assert [m for m in moves if m.startswith("deploy")][0] == "deploy 0", "did not guard the blue door first"
+    assert moves.count("aim right") == 2, moves
+    assert app.formulas.count(app.cfg["theme"])[1] == 1, "battle was not saved"
+    assert list((fatfish.DATA / "battle").glob("*.jpg")), "no battle screenshots"
+    print("BATTLE OK")
     print("E2E OK")
     code = 0
 except Exception as e:

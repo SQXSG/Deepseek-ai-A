@@ -7,7 +7,8 @@ import threading
 import time
 from http.client import HTTPConnection, HTTPException
 
-from vision import find_back, find_icons, moved, start_ready
+from vision import (find_back, find_doors, find_icons, green_tiles, motion_near, moved,
+                    start_ready)
 from zh import simple
 
 OLLAMA = ("127.0.0.1", 11434)
@@ -91,19 +92,22 @@ LESSON_SCHEMA = {
 }
 
 
-DEPLOY_SYSTEM = """你在《明日方舟》作戰中，遊戲已暫停，讓你思考下一步。
-你看不到圖片。slots 是目前費用足夠的幹員（只有費用），tiles 是玩家曾部署過的位置（x 越小越左、y 越小越上）。
-- deploy：把 slot 部署到 tile
-- wait：先不部署，等費用或局勢變化
-通常先部署低費幹員回費或擋路，再部署高費輸出。failed 是剛才試過不能放的組合，不要再選。
-reason 用繁體中文，40 字以內。"""
+DEPLOY_SYSTEM = """你在《明日方舟》作戰中，負責決定下一位要部署的幹員。遊戲通常已暫停。
+你看不到圖片。slots 是費用足夠的幹員（只知道費用），deployed 是已部署的位置種類。
+zone 選一個：
+- door：藍門前，阻擋快要進門的敵人。還沒有人守藍門，或 emergency 為 true 時必選
+- front：靠近紅門，提早攔截
+- rear：藍門旁稍後方，適合輸出與治療
+- wait：先不部署，只有已經守住藍門時才能選
+通常先放低費幹員守藍門，再補輸出。reason 用繁體中文，25 字以內。"""
 DEPLOY_SCHEMA = {
     "type": "object",
     "properties": {"reason": {"type": "string"},
-                   "action": {"type": "string", "enum": ["deploy", "wait"]},
-                   "slot": {"type": "integer"}, "tile": {"type": "integer"}},
-    "required": ["reason", "action", "slot", "tile"],
+                   "slot": {"type": "integer"},
+                   "zone": {"type": "string", "enum": ["door", "front", "rear", "wait"]}},
+    "required": ["reason", "slot", "zone"],
 }
+ZONES = {"door": "藍門前", "front": "靠近紅門", "rear": "藍門後方"}
 METHOD_SCHEMA = {
     "type": "object",
     "properties": {"method": {"type": "string"}},
@@ -147,10 +151,15 @@ def _receive(link, body, lines):
 def ask_ollama(model, system, user, schema, on_text=None, cancel=None):
     """詢問本機模型。cancel 被設定時立刻中斷，不等模型說完。"""
     body = {"model": model, "stream": True, "think": False, "format": schema,
-            "options": {"temperature": 0.1, "num_ctx": 8192},
+            # 作戰時限制長度，避免想太久；模型留在記憶體 30 分鐘，不必重新載入
+            "options": {"temperature": 0.1, "num_ctx": 8192,
+                        "num_predict": 120 if schema is DEPLOY_SCHEMA else 600},
+            "keep_alive": "30m",
             "messages": [{"role": "system", "content": system},
                          {"role": "user", "content": user}]}
     cancel = cancel or threading.Event()
+    limit = getattr(on_text, "limit", None)
+    deadline = time.time() + limit if limit else None
     text = ""
     for _ in range(2):
         link, lines = HTTPConnection(*OLLAMA, timeout=300), queue.Queue()
@@ -160,6 +169,8 @@ def ask_ollama(model, system, user, schema, on_text=None, cancel=None):
             while True:
                 if cancel.is_set():
                     raise Handback("玩家停止")
+                if deadline and time.time() > deadline:
+                    raise ValueError("想太久")
                 try:
                     kind, value = lines.get(timeout=0.1)
                 except queue.Empty:
@@ -365,7 +376,7 @@ class Formulas:
 
     def battle(self, theme, thumb):
         for b in reversed(self.of(theme)["battles"]):
-            if same_battle(b["map"], thumb):
+            if same_battle(b["map"], thumb) and not b.get("lost"):  # 扣過血的打法不重播
                 return b
         return None
 
@@ -386,10 +397,12 @@ class Formulas:
                     out.append({"to": e["to"], "aim": aim})
         return out[:16]
 
-    def add_battle(self, theme, thumb, events, speed=""):
+    def add_battle(self, theme, thumb, events, speed="", lost=0):
         battles = self.of(theme)["battles"]
+        if lost and self.battle(theme, thumb):
+            return  # 已經有更好的打法
         battles[:] = [b for b in battles if not same_battle(b["map"], thumb)][-59:]
-        battles.append({"map": thumb, "events": events, "speed": speed})
+        battles.append({"map": thumb, "events": events, "speed": speed, "lost": lost})
 
     def count(self, theme):
         d = self.of(theme)
@@ -494,13 +507,16 @@ class Agent:
     def __init__(self, win, read, ask, cfg, lessons, formulas, stop, plays=None,
                  say=print, think=lambda t: None, delay=0.35, thumb=thumbnail, tap=Tap,
                  icons=find_icons, moving=moved, busy=lambda: False,
-                 back=find_back, ready=start_ready):
+                 back=find_back, ready=start_ready, doors=find_doors, tiles=green_tiles,
+                 motion=motion_near, keep_shot=lambda image, name: None):
         self.win, self.read, self.ask, self.cfg = win, read, ask, cfg
         self.lessons, self.formulas, self.stop = lessons, formulas, stop
         self.say, self.think, self.delay = say, think, delay
         self.thumb, self.new_tap, self.find_icons, self.moving = thumb, tap, icons, moving
         self.busy, self.tap, self.voucher = busy, None, ""
         self.find_back, self.start_ready = back, ready
+        self.find_doors, self.find_tiles, self.motion = doors, tiles, motion
+        self.keep_shot, self.expect_battle = keep_shot, False  # 保留戰鬥截圖；剛按下開始行動
         self.quiet, self.go_back = 0, False  # 多少步沒有實際進展；下一步要不要返回
         self.dead, self.counts, self.feedback = set(), {}, ""  # 這個畫面點了沒用的地方
         self.theme, self.mode = cfg["theme"], cfg["mode"]
@@ -563,7 +579,7 @@ class Agent:
 
     def back_step(self, items, why):
         """按左上角返回上一步。戰鬥和地圖畫面不按。"""
-        if in_battle(items) or self.on_map(items):
+        if self.fighting(items) or self.on_map(items):
             return None
         pos = self.find_back(self.image)
         if not pos or self.is_dead({"pos": pos}):
@@ -883,7 +899,7 @@ class Agent:
     def play(self):
         items = self.look()
         while True:
-            if in_battle(items):
+            if self.fighting(items):
                 try:
                     self.fight(items)
                 except UserBusy:
@@ -892,6 +908,7 @@ class Agent:
                     self.wait_battle_end(time.time())
                 items, self.stuck, self.used, self.last = self.look(), 0, set(), "戰鬥"
                 self.progress()
+                self.expect_battle = False
                 self.tried = set()
                 continue
             if self.busy():
@@ -937,6 +954,7 @@ class Agent:
                 if "invest" in do or do.get("rule") in ("go", "start"):
                     self.progress()
                 self.nodes += do.get("rule") == "go"
+                self.expect_battle = do.get("rule") == "start" or (self.expect_battle and not self.on_map(after))
             if do and "invest" in do:
                 self.deposits += good
                 self.deposit_misses = 0 if good else self.deposit_misses + 1
@@ -1302,9 +1320,8 @@ class Agent:
         recipe = self.formulas.battle(self.theme, thumb)
         if recipe:
             return self.replay(items, recipe, speed)
-        tiles = self.formulas.tiles(self.theme, thumb)
-        if tiles and self.cfg.get("pause_think", True):
-            return self.think_fight(items, thumb, tiles, speed)
+        if self.cfg.get("battle_self", True):
+            return self.command(items, thumb, speed)
         self.say("這張地圖沒有學過，請你來打")
         tap = self.new_tap(self.win)
         try:
@@ -1340,7 +1357,7 @@ class Agent:
             if time.time() - start > 900:
                 raise Handback("戰鬥超過 15 分鐘")
             self.stop.wait(0.7 if self.delay else 0)
-            missing = 0 if in_battle(self.look()) else missing + 1
+            missing = 0 if self.fighting(self.look()) else missing + 1
 
     def pause(self, want):
         """用空白鍵切換暫停，並看畫面有沒有在動來確認。"""
@@ -1356,9 +1373,9 @@ class Agent:
         return False
 
     def read_battle(self, items):
-        """讀出幹員列的費用、目前費用、剩餘可部署數。"""
+        """讀出可部署的幹員、目前費用、剩餘可部署數、目標生命。"""
         width, height = self.image.size
-        slots, cost, left = [], None, None
+        slots, cost, left, life = [], None, None, None
         for it in sorted(items, key=lambda i: i["x"]):
             text, x, y = simple(it["text"]), it["x"] / width, it["y"] / height
             if BATTLE_WORD in text:
@@ -1369,73 +1386,196 @@ class Agent:
                     cost = int(text)
                 elif y >= 0.78:
                     slots.append({"cost": int(text), "x": round(x, 4)})
-        return slots, cost, left
+                elif y < 0.1 and 0.45 < x < 0.68:
+                    life = int(text)
+        return slots, cost, left, life
 
-    def think_fight(self, items, thumb, tiles, speed):
-        """地圖學過、幹員不同：暫停思考 → 解除暫停 → 部署，成功的部署會存成新公式。"""
-        start, paused, events, failed, free = time.time(), 0.0, [], [], list(range(len(tiles)))
-        if speed == "1X" and self.cfg.get("fast", True):
-            self.win.press(KEYS["F"])
-            events.append({"t": 0.0, "key": "F"})
-        can_pause, missing, rounds = True, 0, 0
-        while free and rounds < 40 and time.time() - start < 900:
-            rounds += 1
-            items = self.look()
-            missing = 0 if in_battle(items) else missing + 1
+    def fighting(self, items):
+        """是否在作戰中。讀不到「可放置角色」時，改看上方的敵人數與速度。"""
+        if in_battle(items):
+            return True
+        if not self.expect_battle or self.on_map(items):
+            return False
+        width, height = self.image.size
+        count = any(re.fullmatch(r"\d+/\d+", it["text"].replace(" ", "")) and it["y"] < height * 0.1
+                    and 0.36 < it["x"] / width < 0.62 for it in items)
+        return count or bool(speed_label(items, self.image.size))
+
+    def think_deploy(self, ready, cost, deployed, life, emergency, limit):
+        """請 DeepSeek 決定部署；太慢或格式錯誤時用固定規則，不會空等。"""
+        cheap = min(range(len(ready)), key=lambda i: ready[i]["cost"] or 0)
+        zones = [d["zone"] for d in deployed]
+        backup = (cheap, "door" if emergency or "door" not in zones else
+                  "rear" if zones.count("rear") <= zones.count("front") else "front", "")
+        prompt = json.dumps({
+            "emergency": emergency, "cost": cost, "life": life,
+            "slots": {str(i): s["cost"] for i, s in enumerate(ready)},
+            "deployed": [ZONES[z] for z in zones], "facts": TIPS.get(self.theme, "")[:80]}, ensure_ascii=False)
+        title = "緊急！" if emergency else "作戰思考："
+
+        def live(text):
+            self.guard()
+            if text:
+                self.think(title + text)
+        live.limit = limit
+        try:
+            plan = self.ask(self.cfg["model"], DEPLOY_SYSTEM, prompt, DEPLOY_SCHEMA, live)
+            slot, zone = int(plan["slot"]), str(plan["zone"])
+            if not 0 <= slot < len(ready):
+                slot = cheap
+            if emergency or zone not in (*ZONES, "wait") or (zone == "wait" and "door" not in zones):
+                zone = "door"  # 藍門沒人守時不能等
+            return slot, zone, str(plan.get("reason", ""))
+        except (ValueError, KeyError, TypeError):
+            self.say("想太久了，先用基本規則部署")
+            return backup
+
+    @staticmethod
+    def choose_spot(options, zone, doors, taken):
+        """從可部署的格子中，依用途挑一格。"""
+        free = [p for p in options if all(abs(p[0] - t[0]) + abs(p[1] - t[1]) > 0.045 for t in taken)]
+        if not free:
+            return None
+        blue, red = doors.get("blue"), doors.get("red")
+
+        def far(p, q):
+            return ((p[0] - q[0]) ** 2 + ((p[1] - q[1]) * 0.56) ** 2) ** 0.5
+        if zone == "front" and red:
+            return min(free, key=lambda p: far(p, red))
+        if zone == "rear" and blue:
+            return min(free, key=lambda p: abs(far(p, blue) - 0.13))
+        return min(free, key=lambda p: far(p, blue or [0.5, 0.45]))
+
+    @staticmethod
+    def aim_from(spot, doors):
+        """面向敵人來的方向：朝紅門，或背對藍門。回傳拖曳方向的終點。"""
+        blue, red = doors.get("blue"), doors.get("red")
+        dx, dy = (red[0] - spot[0], red[1] - spot[1]) if red else \
+            (spot[0] - blue[0], spot[1] - blue[1]) if blue else (-1, 0)
+        if abs(dx) >= abs(dy) * 0.56:
+            return [round(min(max(spot[0] + (0.14 if dx > 0 else -0.14), 0.02), 0.98), 3), spot[1]]
+        return [spot[0], round(min(max(spot[1] + (0.24 if dy > 0 else -0.24), 0.05), 0.95), 3)]
+
+    def command(self, items, thumb, speed):
+        """自己打：暫停思考 → 解除 → 找能放的格子部署；敵人靠近藍門時緊急處理。"""
+        use_pause = self.cfg.get("pause_think", True)
+        start, paused, events, deployed, bad = time.time(), 0.0, [], [], []
+        began = time.time()
+        stopped = bool(use_pause and self.pause(True))  # 一進戰鬥就先暫停，再慢慢讀畫面
+        if use_pause and not stopped:
+            self.say("暫停沒有成功，改為邊打邊想")
+        doors = self.find_doors(self.image)
+        self.keep_shot(self.image, "start")
+        tiles = self.formulas.tiles(self.theme, thumb)
+        self.say(f"沒有現成公式，自己試。藍門：{'找到' if doors.get('blue') else '沒找到'}，"
+                 f"紅門：{'找到' if doors.get('red') else '沒找到'}")
+        slots, cost, left, life = self.read_battle(items)
+        full, missing, still, calm, alarm = life, 0, 0, [], False
+        last_frame, sped = None, speed != "1X"
+
+        def resume():
+            nonlocal stopped, paused
+            if stopped:
+                self.pause(False)
+                paused += time.time() - began
+                stopped = False
+
+        while time.time() - start < 1200:
+            try:
+                ready = [s for s in slots if cost is None or s["cost"] <= cost]
+                if not slots and left:  # 讀不到費用時，從最右邊的幹員開始試
+                    ready = [{"cost": None, "x": round(0.95 - 0.085 * i, 3)} for i in range(min(left, 3))]
+                if missing == 0 and ready and left != 0:
+                    if use_pause and not stopped:
+                        began = time.time()
+                        stopped = self.pause(True)
+                    self.think("緊急！敵人靠近藍門，先暫停想辦法" if alarm else
+                               "已暫停，想一下怎麼部署" if stopped else "想一下怎麼部署")
+                    limit = (20 if alarm else 45) if stopped else 6
+                    slot, zone, reason = self.think_deploy(ready, cost, deployed, life, alarm, limit)
+                    resume()
+                    if zone != "wait":
+                        done = self.put_down(ready[slot], zone, doors, tiles, deployed, bad, left, reason)
+                        if done:
+                            at = round(time.time() - start - paused, 2)
+                            events += [{"t": max(0.0, at - 1.2), "from": done["from"], "to": done["to"], "dur": 0.3},
+                                       {"t": max(0.5, at - 0.6), "from": done["to"], "to": done["aim"], "dur": 0.2}]
+                            deployed.append({"zone": zone, "to": done["to"]})
+                            self.note(items, f"部署到{ZONES[zone]}", reason, "成功")
+                            alarm = False
+                resume()
+                if not sped and self.cfg.get("fast", True) and len(deployed) >= 3 and not alarm:
+                    self.win.press(KEYS["F"])  # 先站穩再加速
+                    sped = True
+                self.stop.wait(0.3 if self.delay else 0)
+                items = self.look()
+            except UserBusy:
+                stopped = False
+                self.standby(items)
+                items = self.look()
+            missing = 0 if self.fighting(items) else missing + 1
             if missing >= 3:
                 break
-            slots, cost, left = self.read_battle(items)
-            ready = [s for s in slots if cost is None or s["cost"] <= cost]
-            if missing or not ready or left == 0:
-                self.stop.wait(1 if self.delay else 0)
-                continue
-            began = time.time()
-            if can_pause:
-                self.think("先暫停，想一下怎麼部署")
-                can_pause = self.pause(True)
-            try:
-                prompt = json.dumps({
-                    "cost": cost, "slots": {i: s["cost"] for i, s in enumerate(ready)},
-                    "tiles": {i: tiles[i]["to"] for i in free}, "failed": failed[-8:],
-                    "facts": TIPS.get(self.theme, "")}, ensure_ascii=False)
+            slots, cost, left, now_life = self.read_battle(items)
+            # 緊急狀況：扣血，或藍門附近突然有動靜
+            hurt = life is not None and now_life is not None and now_life < life
+            life = now_life if now_life is not None else life
+            frame, near = self.image, 0
+            if last_frame is not None and doors.get("blue"):
+                near = self.motion(last_frame, frame, doors["blue"])
+            close = len(calm) >= 3 and near > max(max(calm) * 2.5, max(calm) + 0.06)
+            if last_frame is not None and len(calm) < 3:
+                calm.append(near)  # 開場的平常狀態
+            if (hurt or close) and not alarm:
+                alarm = True
+                self.say("緊急：" + ("目標生命減少" if hurt else "有敵人靠近藍門"))
+            # 應該在進行卻完全靜止，可能還停在暫停
+            still = 0 if last_frame is None or self.moving(last_frame, frame) else still + 1
+            last_frame = frame
+            if still >= 4 and not missing:
+                self.say("畫面停住了，解除暫停")
+                self.win.press(KEYS["SPACE"])
+                still = 0
+        lost = max(0, full - life) if full is not None and life is not None else 0
+        if deployed:
+            self.formulas.add_battle(self.theme, thumb, events, "", lost)
+            self.say(f"這場部署了 {len(deployed)} 位，扣 {lost} 點生命" +
+                     ("，下次換別的打法" if lost else "，記成公式"))
 
-                def live(text):
-                    self.guard()
-                    if text:
-                        self.think("暫停思考：" + text)
-                plan = self.ask(self.cfg["model"], DEPLOY_SYSTEM, prompt, DEPLOY_SCHEMA, live)
-                action, slot, tile = plan["action"], int(plan["slot"]), int(plan["tile"])
-            except (ValueError, KeyError, TypeError):
-                action, slot, tile = "wait", -1, -1
-            if can_pause:
-                can_pause = self.pause(False)
-                paused += time.time() - began
-            if action != "deploy" or tile not in free or not 0 <= slot < len(ready):
-                self.stop.wait(1.5 if self.delay else 0)
-                continue
+    def put_down(self, card, zone, doors, tiles, deployed, bad, left, reason):
+        """拿起幹員，看哪些格子發亮，放到合適的位置。最多試 3 格。"""
+        grab, taken = [card["x"], 0.92], [d["to"] for d in deployed]
+        for _ in range(3):
+            picked = {}
+
+            def pick(held):
+                options = self.find_tiles(held)
+                self.keep_shot(held, "hold")
+                if not options:  # 看不出綠色格子：用學過的位置，再不行就從藍門附近試起
+                    middle = doors.get("blue") or [0.5, 0.45]
+                    options = [t["to"] for t in tiles] or [
+                        [round(middle[0] + x * 0.065, 3), round(middle[1] + y * 0.11, 3)]
+                        for x in range(-4, 5) for y in range(-2, 3) if x or y]
+                    options = [p for p in options if 0.08 < p[0] < 0.92 and 0.15 < p[1] < 0.74]
+                spot = self.choose_spot(options, zone, doors, taken + bad)
+                if not spot:
+                    return None
+                known = next((t["aim"] for t in tiles if t["to"] == spot), None)
+                picked.update(to=spot, aim=known or self.aim_from(spot, doors))
+                return spot, picked["aim"]
+            self.think(f"部署到{ZONES[zone]}。{reason}")
             if self.busy():
                 raise UserBusy("玩家正在操作")
-            at, spot = round(time.time() - start - paused, 2), tiles[tile]
-            grab = [ready[slot]["x"], 0.92]
-            self.win.drag(grab, spot["to"], 0.3)
-            self.stop.wait(0.3 if self.delay else 0)
-            self.win.drag(spot["to"], spot["aim"], 0.2)
-            self.stop.wait(0.5 if self.delay else 0)
-            after = self.look()
-            now_left = self.read_battle(after)[2]
-            if left is not None and now_left is not None and now_left < left:
-                free.remove(tile)
-                events += [{"t": at, "from": grab, "to": spot["to"], "dur": 0.3},
-                           {"t": round(at + 0.6, 2), "from": spot["to"], "to": spot["aim"], "dur": 0.2}]
-                self.note(items, "部署幹員", str(plan.get("reason", "")), "成功")
-            else:
-                failed.append({"cost": ready[slot]["cost"], "tile": tile})
-                self.note(items, "部署幹員", str(plan.get("reason", "")), "放不下去，換位置")
-        if any("from" in e for e in events):
-            self.formulas.add_battle(self.theme, thumb, events, speed)
-        self.think("部署完成，等戰鬥結束")
-        if missing < 3:
-            self.wait_battle_end(start)
+            self.win.deploy(grab, pick)
+            if not picked:
+                return None
+            self.stop.wait(0.4 if self.delay else 0)
+            now_left = self.read_battle(self.look())[2]
+            if left is None or now_left is None or now_left < left:
+                return {"from": grab, **picked}
+            bad.append(picked["to"])
+            self.say("這格放不下去，換一格")
+        return None
 
     def learn(self):
         """從這次紀錄整理經驗，最多 20 條。"""

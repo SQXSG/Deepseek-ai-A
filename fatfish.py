@@ -33,6 +33,7 @@ DEFAULTS = {
     "theme": "歲的界園志異",
     "mode": "auto",
     "pause_think": True,  # 作戰時用空白鍵暫停思考
+    "battle_self": True,  # 沒學過的地圖自己打；關閉則請玩家示範
     "fast": True,  # 作戰時用 F 切換 2 倍速
     "idle_mode": "wait",  # 玩家操作時：wait 等待，learn 順便學習
     "overlay_pos": [0.5, 0.13],  # 提示框位置：中心 x、上緣 y（相對於遊戲視窗）
@@ -50,6 +51,18 @@ def load(path, default):
 
 def save(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def keep_shot(image, name):
+    """保留最近的戰鬥截圖在自己電腦上，方便回報問題；不會上傳。"""
+    folder = DATA / "battle"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        image.convert("RGB").save(folder / f"{datetime.now():%m%d-%H%M%S}-{name}.jpg", quality=85)
+        for old in sorted(folder.glob("*.jpg"))[:-40]:
+            old.unlink()
+    except OSError:
+        pass
 
 
 class GameWindow:
@@ -224,6 +237,46 @@ class GameWindow:
         finally:
             self.let_through(False)
 
+    def deploy(self, card, pick):
+        """拿起幹員不放，截圖找能部署的格子，再放下並決定方向。
+
+        pick(截圖) 回傳 (格子, 方向終點)，或 None 表示放回去。"""
+        self.check()
+        _, _, width, height = self.rect()
+        p, down, up = self.w.POINT(), 0x0002, 0x0004
+
+        def move(spot, seconds):
+            x, y = self.point(spot[0] * width, spot[1] * height)
+            self.u.GetCursorPos(self.c.byref(p))
+            x0, y0, steps = p.x, p.y, max(2, int(seconds / 0.015))
+            for i in range(1, steps + 1):
+                self.check()
+                self.u.SetCursorPos(x0 + (x - x0) * i // steps, y0 + (y - y0) * i // steps)
+                time.sleep(0.015)
+        self.let_through(True)
+        try:
+            self.glide(*self.point(card[0] * width, card[1] * height))
+            self.u.mouse_event(down, 0, 0, 0, 0)
+            try:
+                move([card[0], 0.74], 0.15)
+                time.sleep(0.3)  # 等格子亮起來
+                spot = pick(self.capture())
+                move(spot[0] if spot else card, 0.2)
+                time.sleep(0.08)
+            finally:
+                self.u.mouse_event(up, 0, 0, 0, 0)
+            if not spot:
+                return
+            time.sleep(0.3)
+            self.u.mouse_event(down, 0, 0, 0, 0)
+            try:
+                move(spot[1], 0.18)
+                time.sleep(0.05)
+            finally:
+                self.u.mouse_event(up, 0, 0, 0, 0)
+        finally:
+            self.let_through(False)
+
     def click(self, x, y):
         self.check()
         px, py = self.point(x, y)
@@ -373,7 +426,10 @@ class App:
                            command=self.save_settings).pack(side="left")
         self.pause_think = tk.BooleanVar(value=self.cfg["pause_think"])
         self.fast = tk.BooleanVar(value=self.cfg["fast"])
-        tk.Checkbutton(fights, text="作戰時暫停思考（空白鍵）", variable=self.pause_think,
+        tk.Checkbutton(fights, text="作戰暫停思考", variable=self.pause_think,
+                       command=self.save_settings).pack(side="left")
+        self.battle_self = tk.BooleanVar(value=self.cfg["battle_self"])
+        tk.Checkbutton(fights, text="陌生地圖自己打", variable=self.battle_self,
                        command=self.save_settings).pack(side="left")
         tk.Checkbutton(fights, text="2 倍速（F）", variable=self.fast,
                        command=self.save_settings).pack(side="left")
@@ -623,7 +679,8 @@ class App:
             self.write("請先停止操作，再修改設定")
             return
         self.cfg.update(theme=self.theme.get(), mode=self.mode.get(), hotkey=self.hotkey.get(),
-                        pause_think=bool(self.pause_think.get()), fast=bool(self.fast.get()),
+                        pause_think=bool(self.pause_think.get()),
+                        battle_self=bool(self.battle_self.get()), fast=bool(self.fast.get()),
                         idle_mode=self.idle_mode.get(),
                         model=self.model.get().strip() or DEFAULTS["model"],
                         goal=self.goal.get("1.0", "end").strip())
@@ -809,7 +866,7 @@ class App:
             agent = Agent(self.win, self.read_screen, partial(ask_ollama, cancel=stop), dict(self.cfg),
                           self.lessons, self.formulas, stop, self.plays,
                           partial(post, "log"), partial(post, "think"),
-                          busy=self.user.busy if self.user else lambda: False)
+                          keep_shot=keep_shot, busy=self.user.busy if self.user else lambda: False)
             try:
                 reason = agent.run()
             finally:  # 就算中途出錯，也保留已學會的公式

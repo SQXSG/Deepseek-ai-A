@@ -138,12 +138,12 @@ footer{padding-top:24px;padding-bottom:48px;color:var(--muted)}
   <p>前 6 輪輪流嘗試不同分隊、幹員、助戰、技能和路線，並記下每輪成績。每 3 輪由 DeepSeek 整理一次方法，之後多用成績最好的，偶爾再試新的。按「查看目前方法」可以看到比較結果。</p>
   <p>界園會優先招募有專屬加成的電弧：先拿輔助招募券，沒有時從助戰找。選到特勤分隊會自帶電弧，助戰就留給其他主力。</p>
   <p>遇到不認得的畫面，它會先自己試圖示、空白處，再返回上一頁。發現自己在幾個畫面間打轉時，會停用剛才的做法，按左上角返回上一步，改走別條路。</p>
-  <p>作戰時，同一張地圖換了幹員，它會用空白鍵暫停思考，解除暫停後再部署到你示範過的位置，也會按 F 開 2 倍速。整張地圖都沒學過時，仍要請你先打一次。</p>
+  <p>進入戰鬥時，它會先暫停思考，再解除暫停部署。陌生的地圖會自己找能放的格子，先守住藍門。扣血或敵人靠近藍門時，會立刻暫停並優先補人。想親自示範打法，可以關掉「陌生地圖自己打」。</p>
   <h3 style="margin-top:28px;margin-bottom:12px">第一次刷錢，先示範一輪</h3>
   <ol class="steps">
     <li><div><h3>用「一般學習」玩一輪</h3><p>從開始探索、選分隊、招募、打第一層，到商店投資，最後放棄探索。</p></div></li>
     <li><div><h3>按 P 結束，確認已學會</h3><p>大肥魚會顯示這個主題學會了幾個步驟、幾場戰鬥。</p></div></li>
-    <li><div><h3>換成「刷錢」，按 P</h3><p>遇到沒學過的地圖，它會請你打一次，記住後自動接著玩。前幾輪試新玩法時會比較常發生。</p></div></li>
+    <li><div><h3>換成「刷錢」，按 P</h3><p>示範過的戰鬥會照著重播。沒學過的地圖它會自己試，沒扣血的打法會記成公式。</p></div></li>
   </ol>
 </section>
 
@@ -153,7 +153,7 @@ footer{padding-top:24px;padding-bottom:48px;color:var(--muted)}
   <ul class="keys"><li>E</li><li>Q</li><li>F</li><li>V</li><li>Esc</li><li>空白鍵</li></ul>
   <div class="two">
     <div><h3>會自動停手</h3><ul class="plain"><li>明日方舟不是最上層的視窗</li><li>畫面出現儲值、付款或至純源石</li><li>連續 14 次操作沒反應，或 150 步沒有進展</li><li>試過圖示、空白處和返回，還是不知道下一步</li></ul></div>
-    <div><h3>目前做不到</h3><ul class="plain"><li>在沒示範過的地圖上自己部署</li><li>看懂沒示範過的純圖示按鈕</li><li>保證重播一定成功，幹員順序或敵人不同時可能漏怪</li></ul></div>
+    <div><h3>目前做不到</h3><ul class="plain"><li>看懂幹員職業和敵人種類，只能依費用、位置和 DeepSeek 的判斷部署</li><li>看懂沒示範過的純圖示按鈕</li><li>保證重播一定成功，幹員順序或敵人不同時可能漏怪</li></ul></div>
   </div>
 </section>
 
@@ -170,7 +170,7 @@ footer{padding-top:24px;padding-bottom:48px;color:var(--muted)}
   <details><summary>一鍵啟動找不到明日方舟</summary><p>按「遊戲位置」，選擇明日方舟、鷹角啟動器或模擬器的捷徑，只要選一次。如果打開的是啟動器，還要在裡面按開始遊戲，燈才會變綠。</p></details>
   <details><summary>我用的是模擬器，或視窗標題不同</summary><p>先按一次「儲存設定」，再按 Win + R，輸入 <code>notepad %LOCALAPPDATA%\Fatfish\config.json</code>，把 <code>window_titles</code> 改成和視窗標題完全相同的文字，然後重新啟動。</p></details>
   <details><summary>顯示連不上 Ollama</summary><p>按 Ollama 旁邊的「啟動」，等燈變綠後再試一次。</p></details>
-  <details><summary>反應太慢</summary><p>可以改用較小的模型，例如把「模型」改成 <code>deepseek-r1:8b</code>，按「儲存設定」，再按「下載」。速度會變快，但判斷可能變差。</p></details>
+  <details><summary>反應太慢</summary><p>模型大於可用的記憶體時會特別慢。例如可用 9 GB 時，14b 就很勉強。可以改用較小的模型，例如把「模型」改成 <code>deepseek-r1:8b</code>，按「儲存設定」，再按「下載」。速度會變快，但判斷可能變差。</p></details>
 </section>
 
 <section>
