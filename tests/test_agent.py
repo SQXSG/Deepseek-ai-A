@@ -62,7 +62,7 @@ def agent(win, replies, mode="auto", formulas=None, stop=None, rescue=0, **kw):
     a = b.Agent(win, lambda i: i.items, ask, cfg, [], formulas or b.Formulas(),
                 stop or threading.Event(), None, lambda t: None, delay=0,
                 **{"thumb": lambda i: "AAAA", "icons": lambda im, items: [], "moving": lambda a, b: True,
-                   "dims": lambda im, items: [bool(i.get("grey")) for i in items],
+                   "dims": lambda im, items: [bool(i.get("grey")) for i in items], "sort": lambda im, items: items,
                    "back": lambda im: None, "ready": lambda im: False, **kw})
     a.asked = asked
     a.rescue_limit = rescue
@@ -910,6 +910,140 @@ a.look()
 a.green_seen, a.no_green = False, 0
 a.put_down({"x": .5}, "door", dict(DOORS), [], [], [], None, "")
 assert w.tries[0] == "wait" and w.tries[1][0] == [.25, .5], w.tries
+
+# 只讀有變化的地方：沒變不重讀，變了只讀那一塊，結果和整張重讀相同
+import eyes
+
+
+def words(image):
+    """假的文字辨識：白色方塊就是文字，內容是它的寬度。"""
+    import cv2
+    import numpy as np
+    sizes.append(image.size)
+    count, _, stats, centers = cv2.connectedComponentsWithStats((np.asarray(image.convert("L")) > 200).astype("uint8"))
+    return [{"text": f"字{int(s[2])}", "x": s[0] + s[2] / 2, "y": s[1] + s[3] / 2, "w": int(s[2]), "h": int(s[3])}
+            for s in stats[1:]]
+
+
+def board_of(*boxes):
+    im = P.new("RGB", (1920, 1080), (40, 50, 60))
+    for box in boxes:
+        ImageDraw.Draw(im).rectangle(box, fill="white")
+    return im
+
+
+plain_list = lambda items: sorted((i["text"], round(i["x"]), round(i["y"])) for i in items)
+sizes = []
+e = eyes.Eyes(words)
+one = board_of((100, 100, 220, 130), (900, 500, 1000, 530), (1500, 900, 1640, 930))
+two_ = board_of((100, 100, 220, 130), (900, 500, 1060, 530), (1500, 900, 1640, 930))
+e.scan(one)
+assert sizes == [(1920, 1080)] and plain_list(e.scan(one.copy())) == plain_list(words(one)) and len(sizes) == 2
+sizes.clear()
+got = e.scan(two_)
+assert len(sizes) == 1 and sizes[0][0] < 400 and sizes[0][1] < 200, sizes  # 只讀一小塊
+assert plain_list(got) == plain_list(words(two_)), got
+gone = e.scan(board_of((100, 100, 220, 130)))  # 消失的文字要移除
+assert [i["text"] for i in gone] == ["字121"], gone
+sizes.clear()
+e.scan(one, full=True)
+assert sizes == [(1920, 1080)]
+e.full_at = 0  # 久了會自動重讀整張
+sizes.clear()
+e.scan(one)
+assert sizes == [(1920, 1080)]
+sizes.clear()
+hud = e.scan(one, hud=True)
+assert len(sizes) == 2 and all(s[1] < 500 for s in sizes) and len(hud) == 2, (sizes, hud)  # 不讀中間的戰場
+# 背景每秒 5 次
+halt, shots = threading.Event(), []
+threading.Timer(1.05, halt.set).start()
+eyes.Eyes(words, 5).watch(lambda: shots.append(1) or one, halt)
+assert 4 <= len(shots) <= 7, len(shots)
+
+# 思考時畫面變了：停下來重新看，不照舊畫面行動
+bright = b.base64.b64encode(bytes([200] * 2304)).decode()
+dark = b.base64.b64encode(bytes(2304)).decode()
+frames = iter(Img([]) for _ in range(999))
+a = agent(Win(Q, lambda n, d: "n", "q"), [], peek=lambda: next(frames))
+first = {"n": 0}
+
+
+def distracted(model, system, user, schema, live=None):
+    first["n"] += 1
+    if first["n"] == 1:
+        assert any(live.changed() for _ in range(8))
+        raise b.ScreenChanged("變了")
+    return {"reason": "r", "action": "click", "target": "選項乙"}
+
+
+a.ask = distracted
+a.thumb = lambda im: bright if not im.items else dark
+a.run()
+assert first["n"] == 2 and a.win.did == ["選項乙"], (first, a.win.did)
+
+# 顏色與類別：按鈕有說明、數字與長句不當選項
+def sort(im, items):
+    for i in items:
+        i.update(TAGS.get(i["text"], {}))
+    return items
+
+
+TAGS = {"確認": {"kind": "button", "color": "藍色", "where": "右下"}, "8": {"kind": "info", "color": "黑色", "where": "中上"},
+        "這是一段很長很長的劇情說明文字不能點": {"kind": "text", "color": "白色", "where": "左上"},
+        "標題": {"kind": "text", "color": "灰色", "where": "中上"}}
+tagged = {"q": [it("標題", 5, 5), it("8", 6, 6), it("這是一段很長很長的劇情說明文字不能點", 7, 7), it("確認", 8, 8)], "n": END}
+f = b.Formulas()
+a = agent(Win(tagged, lambda n, d: "n" if d == "確認" else n, "q"), [("click", "確認（藍色按鈕，右下）")], sort=sort, formulas=f)
+a.run()
+ask = b.json.loads(a.asked[0])
+assert ask["clickable"] == {"0": "確認（藍色按鈕，右下）", "1": "標題（灰色文字，中上）"}, ask["clickable"]
+assert ask["info"] == ["8"] and ask["notes"] == ["這是一段很長很長的劇情說明文字不能點"] and a.win.did == ["確認"]
+# 從點擊結果修正：標題點了有反應就視為按鈕
+f.touch(T1, "标题", True)
+a = agent(Win(tagged, lambda n, d: "n", "q"), [("click", "0")], sort=sort, formulas=f)
+a.run()
+assert "標題（灰色按鈕，中上）" in b.json.loads(a.asked[0])["clickable"].values()
+
+# 真正的分類器
+im = P.new("RGB", (1920, 1080), (200, 200, 200))
+d = ImageDraw.Draw(im)
+d.rectangle((1600, 980, 1890, 1060), fill=(0, 114, 170))
+d.rectangle((1690, 1005, 1800, 1035), fill="white")
+d.rectangle((300, 300, 420, 326), fill=(90, 90, 90))
+got = vision.classify(im, [dict(text="確認招募", x=1745, y=1020, w=112, h=32), dict(text="說明", x=360, y=313, w=122, h=28),
+                           dict(text="3/6", x=360, y=313, w=122, h=28)])
+assert [(g["kind"], g["color"], g["where"]) for g in got][0] == ("button", "藍色", "右下") and got[1]["kind"] == "text" \
+    and got[2]["kind"] == "info", got
+
+# 記憶長度：太長時先縮減較不重要的資料，選項一定保留
+big = {"lessons": ["經驗" * 50] * 20, "clickable": {"0": "確認"}, "recent": list(range(50))}
+short = b.fit(big, 300, ("lessons", "recent"))
+assert b.tokens(short) <= 300 and "確認" in short
+a = agent(Win(Q, lambda n, d: "n", "q"), [("click", "0")])
+a.lessons = ["很長的經驗" * 40] * 20
+a.run()
+assert b.tokens(a.asked[0]) + b.tokens(b.SYSTEM) < 4096 - 600 and "選項甲" in a.asked[0]
+
+# 清除暫存：只刪暫存，設定、學習內容和備份都保留
+import os
+import cache
+box = Path(tempfile.mkdtemp())
+for folder in ("battle", "update", "backup"):
+    (box / folder).mkdir()
+for name in ("config.json", "formulas.json", "plays.json", "lessons.json", "backup/formulas.json"):
+    (box / name).write_text("{}")
+(box / "update/Fatfish-Setup.exe").write_bytes(b"x" * 1000)
+for i in range(45):
+    (box / f"battle/{i:02}.jpg").write_bytes(b"x")
+os.utime(box / "battle/44.jpg", (1, 1))
+(box / "runs.jsonl").write_text(("y" * 999 + "\n") * 3500)
+count, freed = cache.clean(box)
+assert len(list((box / "battle").glob("*"))) == 40 and not (box / "battle/44.jpg").exists() and freed > 2_000_000
+assert not (box / "update/Fatfish-Setup.exe").exists() and 0 < (box / "runs.jsonl").stat().st_size <= 1_000_000
+cache.clean(box, True)
+assert sorted(str(x.relative_to(box)) for x in box.rglob("*") if x.is_file()) == sorted(
+    ["config.json", "formulas.json", "plays.json", "lessons.json", str(Path("backup/formulas.json"))])
 
 # 玩家操作時待機，停手後才接手；待機時可以學習
 hands = [True] * 6

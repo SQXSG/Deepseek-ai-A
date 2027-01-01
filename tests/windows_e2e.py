@@ -49,7 +49,7 @@ class Ollama(http.server.BaseHTTPRequestHandler):
             text = [k for k, v in seen.items() if "PICK" in v]
             icon = [k for k, v in seen.items() if "圖示" in v]
             out = {"reason": "THINKING OUT LOUD", "action": "handback", "target": "done"}
-            if any("PICK" in t for t in asked[-1]["screen"]):
+            if any("PICK" in t for t in texts(asked[-1])):
                 # 和玩家回報的一樣：先一直點文字，收到提醒後才改點圖示
                 out.update(action="click", target=(text or icon or ["99"])[0])
             elif not any(a.get("space") for a in asked):
@@ -65,6 +65,11 @@ class Ollama(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
+
+
+def texts(a):
+    """模型收到的所有畫面文字。"""
+    return [*a["clickable"].values(), *a.get("info", []), *a.get("notes", []), *a.get("screen", [])]
 
 
 def plain(text):
@@ -154,8 +159,8 @@ try:
     assert any(a["feedback"] for a in asked), "no feedback after a dead click"
     print("log", plain(app.logbox.get("1.0", "end")))
     assert two.read_text().split()[:4] == ["start", "deploy", "tick", "tap"], two.read_text()
-    assert not any("START" in x for a in asked for x in a["screen"]), "formula was not used"
-    assert not any("THINKING" in x for a in asked for x in a["screen"]), "read its own overlay"
+    assert not any("START" in x for a in asked for x in texts(a)), "formula was not used"
+    assert not any("THINKING" in x for a in asked for x in texts(a)), "read its own overlay"
     assert any("THINKING" in t for t in thoughts), "thoughts were not shown"
     assert json.loads(fatfish.FORMULA_FILE.read_text(encoding="utf-8"))
     # 3. 模型還在思考時停止：要立刻能再次操作與修改設定
@@ -205,6 +210,7 @@ try:
     app.see.set(False)
     app.toggle_see()
     assert not app.view.winfo_ismapped()
+    assert app.formulas.data is not None
     print("VOTE OK")
     app.user.last = 0
     for i in range(12):
@@ -260,6 +266,6 @@ except Exception as e:
         app.win.halt = None
         shot = app.win.capture() if app.win.is_front() else None
         print("contrast:", shot and brain.contrast(brain.thumbnail(shot)), shot and shot.size, shot and shot.convert("RGB").resize((6, 4)).tobytes().hex())
-        print("last screen:", plain(json.dumps(asked[-1]["screen"])), plain(json.dumps(asked[-1]["clickable"])))
+        print("last screen:", plain(json.dumps(texts(asked[-1]))), plain(json.dumps(asked[-1]["clickable"])))
 sys.stdout.flush()
 os._exit(code)

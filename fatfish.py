@@ -10,11 +10,13 @@ from datetime import datetime
 from functools import partial
 from pathlib import Path
 
+import cache
 import checks
 import update
 from brain import KEYS, MODES, THEMES, Agent, Finished, Formulas, Handback, Plays, UserBusy, ask_ollama
+from eyes import Eyes
 from version import VERSION
-from vision import Reader, preview
+from vision import Reader, find_icons, preview
 
 HERE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("LOCALAPPDATA", str(HERE))) / "Fatfish"  # 設定與紀錄，更新時保留
@@ -36,6 +38,9 @@ DEFAULTS = {
     "battle_self": True,  # 沒學過的地圖自己打；關閉則請玩家示範
     "fast": True,  # 作戰時用 F 切換 2 倍速
     "idle_mode": "wait",  # 玩家操作時：wait 等待，learn 順便學習
+    "num_ctx": 4096,  # 記憶長度
+    "fps": 5,  # 背景每秒看幾次畫面
+    "auto_clean": True,  # 自動清除暫存
     "max_minutes": 180,  # 最高思考時間
     "like": "K",  # 正讚
     "dislike": "L",  # 倒讚
@@ -44,6 +49,8 @@ DEFAULTS = {
 }
 TIMES = {"10 分鐘": 10, "20 分鐘": 20, "30 分鐘": 30, "45 分鐘": 45, "1 小時": 60, "1 小時 30 分鐘": 90,
          "2 小時": 120, "3 小時": 180, "4 小時": 240, "5 小時": 300, "6 小時": 360}
+MEMORY = {"2048（最省，容易忘）": 2048, "4096（預設）": 4096, "8192": 8192, "16384（最占記憶體）": 16384}
+FPS = {"2 次": 2, "5 次（預設）": 5, "10 次": 10}
 HOTKEYS = {c: ord(c) for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" if c not in KEYS}
 HOTKEYS.update({f"F{i}": 0x6F + i for i in range(1, 13)})
 
@@ -427,10 +434,15 @@ class App:
         tk.Button(buttons, text="一鍵刪除", bg="#d93025", fg="white",
                   command=self.ask_delete).pack(side="left")
         about = tk.Frame(box)
-        about.grid(row=13, column=0, columnspan=2, sticky="we", pady=(6, 0))
+        about.grid(row=14, column=0, columnspan=2, sticky="we", pady=(6, 0))
         tk.Label(about, text=f"版本 {VERSION}").pack(side="left")
         self.update_button = tk.Button(about, text="更新版本", command=self.ask_update)
         self.update_button.pack(side="right")
+        tk.Button(about, text="打開資料夾", command=self.open_folder).pack(side="left", padx=(10, 4))
+        tk.Button(about, text="清除暫存", command=lambda: self.clean_cache(True)).pack(side="left")
+        self.auto_clean = tk.BooleanVar(value=self.cfg["auto_clean"])
+        tk.Checkbutton(about, text="自動清除", variable=self.auto_clean,
+                       command=self.toggle_clean).pack(side="left")
         fights = tk.Frame(box)
         fights.grid(row=8, column=1, sticky="w")
         votes = tk.Frame(box)
@@ -445,7 +457,13 @@ class App:
         names = {v: k for k, v in TIMES.items()}
         self.limit = tk.StringVar(value=names.get(self.cfg["max_minutes"], "3 小時"))
         tk.OptionMenu(limits, self.limit, *TIMES, command=lambda _: self.save_settings()).pack(side="left")
-        tk.Label(limits, text="時間到、或你按停止才會停").pack(side="left", padx=6)
+        sights = tk.Frame(box)
+        sights.grid(row=12, column=0, columnspan=2, sticky="w")
+        self.memory = tk.StringVar(value={v: k for k, v in MEMORY.items()}.get(self.cfg["num_ctx"], "4096（預設）"))
+        self.fps = tk.StringVar(value={v: k for k, v in FPS.items()}.get(self.cfg["fps"], "5 次（預設）"))
+        for name, var, options in (("記憶長度", self.memory, MEMORY), ("每秒看畫面", self.fps, FPS)):
+            tk.Label(sights, text=name).pack(side="left")
+            tk.OptionMenu(sights, var, *options, command=lambda _: self.save_settings()).pack(side="left", padx=(0, 8))
         self.see = tk.BooleanVar(value=self.cfg["see"])
         tk.Checkbutton(votes, text="顯示 DeepSeek 看到的畫面", variable=self.see,
                        command=self.toggle_see).pack(side="left", padx=(12, 0))
@@ -466,13 +484,15 @@ class App:
         tk.Checkbutton(fights, text="2 倍速（F）", variable=self.fast,
                        command=self.save_settings).pack(side="left")
         self.logbox = tk.Text(box, width=54, height=7, state="disabled")
-        self.logbox.grid(row=12, column=0, columnspan=2)
+        self.logbox.grid(row=13, column=0, columnspan=2)
         self.show_learned()
         self.make_overlay()
         self.idle_text()
         for window in (root, self.overlay, self.grip):
             window.protocol("WM_DELETE_WINDOW", self.close)
         root.after(30, self.tick)
+        if self.cfg["auto_clean"]:
+            root.after(3000, self.clean_cache)
         threading.Thread(target=self.watch, daemon=True).start()
 
     # 啟動台 ---------------------------------------------------------------
@@ -653,6 +673,20 @@ class App:
         if self.mask:
             self.mask = self.box
 
+    def open_folder(self):
+        DATA.mkdir(parents=True, exist_ok=True)
+        os.startfile(DATA)
+
+    def toggle_clean(self):
+        self.cfg["auto_clean"] = bool(self.auto_clean.get())
+        save(CONFIG_FILE, self.cfg)
+
+    def clean_cache(self, everything=False):
+        """清除暫存。設定、學習內容和備份都會保留。"""
+        count, freed = cache.clean(DATA, everything)
+        if everything or count:
+            self.write(f"已清除 {count} 個暫存檔，釋放 {freed / 1e6:.1f} MB；設定和學習內容都保留")
+
     def toggle_see(self):
         """可以在操作途中開關。"""
         self.cfg["see"] = bool(self.see.get())
@@ -735,7 +769,10 @@ class App:
         self.mask = None if hidden or not text else self.box
 
     def read_screen(self, image):
-        items, m = self.reader(image), self.mask
+        return self.unmask(self.reader(image))
+
+    def unmask(self, items):
+        m = self.mask
         if m:
             items = [i for i in items if not (m[0] <= i["x"] <= m[2] and m[1] <= i["y"] <= m[3])]
         return items
@@ -773,7 +810,7 @@ class App:
                 var.set(self.cfg[name])
             self.write("快捷鍵、正讚、倒讚不能用同一個鍵")
             return
-        self.cfg.update(max_minutes=TIMES.get(self.limit.get(), 180), like=keys[1], dislike=keys[2], theme=self.theme.get(), mode=self.mode.get(), hotkey=self.hotkey.get(),
+        self.cfg.update(num_ctx=MEMORY.get(self.memory.get(), 4096), fps=FPS.get(self.fps.get(), 5), max_minutes=TIMES.get(self.limit.get(), 180), like=keys[1], dislike=keys[2], theme=self.theme.get(), mode=self.mode.get(), hotkey=self.hotkey.get(),
                         pause_think=bool(self.pause_think.get()),
                         battle_self=bool(self.battle_self.get()), fast=bool(self.fast.get()),
                         idle_mode=self.idle_mode.get(),
@@ -836,6 +873,8 @@ class App:
         self.show_view(None)
         self.halt_button.config(state="disabled")
         self.idle_text(f"已停止：{reason}")
+        if self.cfg["auto_clean"]:
+            self.clean_cache()
 
     # 刪除學習紀錄 ---------------------------------------------------------
     def ask_delete(self):
@@ -961,19 +1000,33 @@ class App:
         def post(kind, value):
             self.messages.append((kind, value, number))
 
+        eyes = Eyes(self.reader, self.cfg["fps"])
+        seen = {"items": [], "mark": None, "icons": [], "until": 0.0}
+
         def show(image, items, mark):
+            """記住 DeepSeek 剛讀到的內容，小畫面就用它疊在即時畫面上。"""
             if self.cfg["see"]:
-                post("view", preview(image, items, mark))
+                seen.update(items=[dict(i) for i in items], mark=mark, icons=find_icons(image, items))
+                post("view", preview(image, seen["items"], mark, icons=seen["icons"]))
+
+        def on_frame(image):
+            if self.cfg["see"] and not any(m[0] == "view" for m in self.messages):
+                post("view", preview(image, seen["items"], seen["mark"], icons=seen["icons"]))
+
+        def scan(image, full=False, hud=False):
+            return self.unmask(eyes.scan(image, full, hud))
         try:
             if previous:
                 previous.join(10)  # 等上一次完全結束，避免兩個同時操作
             if stop.is_set():
                 return
             self.win.halt = stop
-            agent = Agent(self.win, self.read_screen, partial(ask_ollama, cancel=stop), dict(self.cfg),
+            ask = partial(ask_ollama, ctx=self.cfg["num_ctx"])
+            threading.Thread(target=eyes.watch, args=(self.win.capture, stop, on_frame), daemon=True).start()
+            agent = Agent(self.win, self.read_screen, partial(ask, cancel=stop), dict(self.cfg),
                           self.lessons, self.formulas, stop, self.plays,
                           partial(post, "log"), partial(post, "think"),
-                          show=show, keep_shot=keep_shot, busy=self.user.busy if self.user else lambda: False)
+                          scan=scan, peek=lambda: eyes.frame, show=show, keep_shot=keep_shot, busy=self.user.busy if self.user else lambda: False)
             if not stop.is_set():
                 self.agent = agent
             try:
@@ -981,6 +1034,7 @@ class App:
             finally:  # 就算中途出錯，也保留已學會的公式
                 save(FORMULA_FILE, self.formulas.data)
                 save(PLAY_FILE, self.plays.data)
+            post("log", "看畫面：整張 {full} 次、只讀變化 {part} 次、沒變 {same} 次".format(**eyes.stats))
             post("log", f"已交還：{reason}")
             post("ended", reason)
             if agent.log:
@@ -988,7 +1042,7 @@ class App:
                     f.write(json.dumps({"time": datetime.now().isoformat(timespec="seconds"),
                                         "end": reason, "log": agent.log}, ensure_ascii=False) + "\n")
             try:
-                agent.ask = partial(ask_ollama, cancel=learn_cancel)
+                agent.ask = partial(ask, cancel=learn_cancel)
                 self.lessons = agent.learn()
                 save(LESSON_FILE, self.lessons)
                 post("learned", f"經驗已整理，目前有 {len(self.lessons)} 條")

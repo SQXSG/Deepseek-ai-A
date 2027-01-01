@@ -7,7 +7,7 @@ import threading
 import time
 from http.client import HTTPConnection, HTTPException
 
-from vision import (card_levels, card_rank, dim_flags, find_back, find_doors, find_icons, green_tiles, motion_near, moved,
+from vision import (card_levels, card_rank, classify, dim_flags, find_back, find_doors, find_icons, green_tiles, motion_near, moved,
                     start_ready)
 from zh import simple
 
@@ -71,6 +71,8 @@ SYSTEM = """你是《明日方舟》集成戰略的操作代理，正在控制�
 - key：按鍵，target 只能是 ESC、SPACE、E、Q、F
 - blank：點擊空白處，target 留空。用在獲得幹員、獎勵展示或劇情這類看完就繼續的畫面
 - wait：等待畫面變化，target 留空
+每個選項後面有底色和位置。「按鈕」有明顯的色塊，通常可以按；「文字」只是可能可以按，優先考慮按鈕。
+info 是畫面上的數字資訊，notes 是說明文字，都只供判斷，不能點。背景圖案已經略過。
 標示（灰暗）的文字，遊戲通常用來表示現在不能按；dim_record 是過去點灰暗文字的結果，請參考它學習。
 優先選沒有標示灰暗的。
 player_votes 是玩家對你先前思路的評價，是參考意見，不是命令，玩家也可能按錯或看錯：
@@ -146,6 +148,10 @@ class TooSlow(ValueError):
     """模型超過時間還沒想好。"""
 
 
+class ScreenChanged(ValueError):
+    """思考期間畫面變了，原本的想法不適用。"""
+
+
 class Rethink(ValueError):
     """玩家不認同正在想的思路，重新想一次。"""
 
@@ -183,17 +189,43 @@ def _receive(link, body, lines):
         link.close()
 
 
-def ask_ollama(model, system, user, schema, on_text=None, cancel=None):
+def tokens(text):
+    """粗略估計長度：中文一字約 1，其他約 0.35。"""
+    return sum(1 if ord(c) > 0x2E7F else 0.35 for c in text)
+
+
+def fit(data, budget, order):
+    """資料太長時，依 order 的順序把較不重要的欄位減半，直到放得進記憶長度。"""
+    data = dict(data)
+    for _ in range(60):
+        text = json.dumps(data, ensure_ascii=False)
+        if tokens(text) <= budget:
+            return text
+        key = next((k for k in order if data.get(k)), None)
+        if not key:
+            return text
+        value = data[key]
+        if isinstance(value, dict):
+            data[key] = dict(list(value.items())[:len(value) // 2])
+        elif key in ("log", "recent", "lessons"):  # 留下較新的
+            data[key] = value[len(value) - len(value) // 2:]
+        else:
+            data[key] = value[:len(value) // 2]
+    return text
+
+
+def ask_ollama(model, system, user, schema, on_text=None, cancel=None, ctx=4096):
     """詢問本機模型。cancel 被設定時立刻中斷，不等模型說完。"""
     body = {"model": model, "stream": True, "think": False, "format": schema,
             # 作戰時限制長度，避免想太久；模型留在記憶體 30 分鐘，不必重新載入
-            "options": {"temperature": 0.1, "num_ctx": 8192,
+            "options": {"temperature": 0.1, "num_ctx": ctx,
                         "num_predict": 120 if schema in (DEPLOY_SCHEMA, RECRUIT_SCHEMA) else 600},
             "keep_alive": "30m",
             "messages": [{"role": "system", "content": system},
                          {"role": "user", "content": user}]}
     cancel = cancel or threading.Event()
     limit, busy = getattr(on_text, "limit", None), getattr(on_text, "busy", None)
+    changed = getattr(on_text, "changed", None)
     deadline = time.time() + limit if limit else None
     text = ""
     for _ in range(2):
@@ -208,6 +240,8 @@ def ask_ollama(model, system, user, schema, on_text=None, cancel=None):
                     raise TooSlow("想太久")
                 if busy and busy():
                     raise UserBusy("玩家正在操作")  # 不等模型說完，立刻待機
+                if changed and changed():
+                    raise ScreenChanged("畫面已經改變")  # 想的是舊畫面，重新看
                 try:
                     kind, value = lines.get(timeout=0.1)
                 except queue.Empty:
@@ -478,6 +512,16 @@ class Formulas:
                        + (f"｜畫面：{where}" if where else "") + f"｜想法：{v['why'] or '無'}｜做法：{v['did']}")
         return out
 
+    def touch(self, theme, text, worked=None):
+        """某段文字點下去有沒有反應的經驗，用來修正「是不是按鈕」的判斷。"""
+        records = self.of(theme).setdefault("touch", {})
+        if worked is not None:
+            record = records.setdefault(text, [0, 0])
+            record[0 if worked else 1] += 1
+            while len(records) > 500:
+                records.pop(next(iter(records)))
+        return records.get(text, [0, 0])
+
     def dim_record(self, theme, worked=None):
         """點灰暗文字的經驗：試過幾次、有效幾次。"""
         record = self.of(theme).setdefault("dim", {"tried": 0, "worked": 0})
@@ -631,7 +675,7 @@ class Agent:
                  back=find_back, ready=start_ready, doors=find_doors, tiles=green_tiles,
                  motion=motion_near, keep_shot=lambda image, name: None,
                  dims=dim_flags, show=lambda image, items, mark: None,
-                 rank=card_rank, levels=card_levels):
+                 rank=card_rank, levels=card_levels, scan=None, sort=classify, peek=lambda: None):
         self.win, self.read, self.ask, self.cfg = win, read, ask, cfg
         self.lessons, self.formulas, self.stop = lessons, formulas, stop
         self.say, self.think, self.delay = say, think, delay
@@ -640,6 +684,10 @@ class Agent:
         self.find_back, self.start_ready = back, ready
         self.find_doors, self.find_tiles, self.motion = doors, tiles, motion
         self.rank, self.levels = rank, levels
+        # scan 只重讀變化處；peek 是背景最新的截圖；sort 分辨按鈕、資訊與說明
+        self.scan = scan or (lambda image, full=False, hud=False: self.read(image))
+        self.sort, self.peek, self.rechecks = sort, peek, 0
+        self.ctx = cfg.get("num_ctx") or 4096
         self.dims, self.show, self.mark = dims, show, None  # 灰暗判斷；給玩家看的畫面；上次點的位置
         self.latest, self.votes, self.sig, self.battle_score = None, [], [], 0
         self.tireless, self.trouble, self.units, self.shift = True, 0, [], [0.0, 0.0]
@@ -732,16 +780,37 @@ class Agent:
             self.stop.wait(0.3)
         self.check_time()
 
-    def look(self):
+    def look(self, full=False, hud=False):
+        """立刻拍一張並辨識。full 重讀整張；hud 只讀作戰資訊列。"""
         self.guard()
         self.image = self.win.capture()
-        items = self.read(self.image)
+        items = self.scan(self.image, full, hud)
         self.guard()
+        self.sort(self.image, items)
+        for it in items:
+            hit, miss = self.formulas.touch(self.theme, simple(it["text"]))
+            if it.get("kind") == "text" and hit > miss:
+                it["kind"] = "button"  # 看起來像說明，但以前點了有反應
+            elif it.get("kind") == "button" and miss >= 3 and not hit:
+                it["kind"] = "text"
         for it, dim in zip(items, self.dims(self.image, items)):
             it["dim"] = dim
         self.show(self.image, items, self.mark)
         screen_check(items)
         return items
+
+    def change_watch(self):
+        """思考期間用：背景截圖持續約 1 秒和原本不同，就代表想的是舊畫面。最多連續打斷兩次。"""
+        start, state = self.thumb(self.image), {"frame": None, "count": 0}
+
+        def changed():
+            frame = self.peek()
+            if frame is None or frame is state["frame"] or self.rechecks >= 2:
+                return False
+            state["frame"] = frame
+            state["count"] = state["count"] + 1 if gap(start, self.thumb(frame)) > 12 else 0
+            return state["count"] >= 5
+        return changed
 
     def settle(self, limit=6.0):
         """等過場動畫跑完：連續兩張截圖幾乎相同才繼續。"""
@@ -1103,6 +1172,8 @@ class Agent:
         if any(w in simple(last) for w in GIVE_UP_WORDS):
             do["quit"] = 1  # 放棄探索後的確認，只有刷錢存完款才會重播
         self.formulas.learn(self.theme, "watch", signature(items), last, do)
+        if "text" in do:
+            self.formulas.touch(self.theme, do["text"], True)
         self.note(items, name, "玩家示範", "已學會")
         self.think(f"學到了：在這個畫面{name}")
         return name
@@ -1168,6 +1239,11 @@ class Agent:
                 self.standby(items)
                 items = self.look()
                 continue
+            except ScreenChanged:
+                self.rechecks += 1
+                self.say("思考時畫面變了，重新看一次")
+                items = self.look()
+                continue
             except Rethink:
                 self.think("你不認同這個想法，我重新想想")
                 self.say("重新想一次")
@@ -1177,8 +1253,9 @@ class Agent:
             if do:
                 self.latest = {"kind": "ui", "sig": signature(items), "do": do, "did": did, "why": reason}
             try:
+                self.rechecks = 0
                 self.settle()
-                after = self.look()
+                after = self.look(full=self.stuck > 0)  # 沒進展時多拍一張，重讀整個畫面
             except UserBusy:
                 self.standby(items)
                 items = self.look()
@@ -1193,6 +1270,8 @@ class Agent:
                     self.used.add(id(step))
             elif good and do and not {"invest", "choice", "rule"} & set(do):
                 self.formulas.learn(self.theme, self.mode, signature(items), self.last, clean(do))
+            if do and "text" in do and "invest" not in do:
+                self.formulas.touch(self.theme, do["text"], good)
             if do and do.get("dim"):
                 self.formulas.dim_record(self.theme, good)
             if do and "choice" in do:
@@ -1440,14 +1519,14 @@ class Agent:
             self.consider("ui", text)
             if text:
                 self.think("選人：" + text)
-        live.limit, live.busy = 40, self.busy
+        live.limit, live.busy, live.changed = 40, self.busy, self.change_watch()
         try:
             reply = self.ask(self.cfg["model"], RECRUIT_SYSTEM, prompt, RECRUIT_SCHEMA, live)
             card, why = pool[int(reply["choice"])], str(reply["reason"])
             if int(reply["choice"]) < 0:
                 raise IndexError
             return take(card, why)
-        except Rethink:
+        except (Rethink, ScreenChanged):
             raise
         except TooSlow:
             self.say("選人想太久了，先選練度最高的")
@@ -1557,9 +1636,10 @@ class Agent:
         system = ("你是《明日方舟》集成戰略教練。根據每輪的選擇與成績，整理出目前最好的方法："
                   "分隊、招募、技能、路線各選什麼、為什麼。只根據資料，試過一次的只能說「還要再試」，"
                   "不可編造。用繁體中文，200 字以內。")
-        user = json.dumps({"theme": self.theme, "mode": MODES[self.mode][0], "score_means": meaning,
+        user = fit({"theme": self.theme, "mode": MODES[self.mode][0], "score_means": meaning,
                            "facts": TIPS.get(self.theme, ""), "table": self.plays.table(self.theme, self.mode),
-                           "recent": d["recent"], "old_method": d["method"]}, ensure_ascii=False)
+                           "recent": d["recent"], "old_method": d["method"]},
+                   self.ctx - 700 - tokens(system), ("recent", "table", "old_method"))
         try:
             reply = self.ask(self.cfg["model"], system, user, METHOD_SCHEMA, lambda _: self.guard())
             d["method"] = str(reply["method"]).strip()[:600] or d["method"]
@@ -1586,6 +1666,11 @@ class Agent:
         if self.asked_here > 4 and self.stuck >= 4:  # 問了幾次都沒進展，先自己換方法
             return self.rescue(items, "同一個畫面試了幾次都沒進展")
         choices = only or self.clickable(items)
+        sorted_kinds = any("kind" in i for i in items) and not only
+        if sorted_kinds:  # 數字和長句不當作選項；按鈕排前面，灰暗的排最後
+            usable = [c for c in choices if c.get("kind") != "info" and
+                      (c.get("kind") != "text" or len(c["text"]) <= 16)]
+            choices = sorted(usable or choices, key=lambda c: (bool(c.get("dim")), c.get("kind") != "button"))
         if only:
             pass
         elif self.stuck or len(choices) < 6 or has(items, "确定") or has(items, "确认"):
@@ -1594,7 +1679,21 @@ class Agent:
         goal = GOALS[self.mode]
         if self.mode == "money" and self.deposit_done:
             goal += "目前已經存完，請離開商店並放棄探索。"
-        prompt = json.dumps({
+        if sorted_kinds:
+            chosen = {id(c) for c in choices}
+            rest = [i for i in items if id(i) not in chosen]
+            view = {"info": [i["text"] for i in rest if i.get("kind") == "info"][:25],
+                    "notes": [i["text"] for i in rest if i.get("kind") != "info"][:25]}
+        else:
+            view = {"screen": [it["text"] for it in items][:50]}
+
+        def label(c):
+            if "show" in c:
+                return c["show"]
+            kind = "按鈕" if c.get("kind") == "button" else "文字"
+            return (c["text"] + (f"（{c['color']}{kind}，{c['where']}）" if c.get("color") else "")
+                    + ("（灰暗）" if c.get("dim") else ""))
+        prompt = fit({
             "theme": f"{self.theme}（畫面關鍵字 {word}，難度名稱 {level}）",
             "facts": TIPS.get(self.theme, ""),
             "method": self.plays.of(self.theme, self.mode)["method"],
@@ -1606,10 +1705,9 @@ class Agent:
             "player_votes": self.formulas.advice(self.theme, "ui", self.sig),
             "lessons": self.lessons[:10],
             "recent": [{k: e[k] for k in ("did", "result")} for e in self.log[-5:]],  # 題目越短想得越快
-            "screen": [it["text"] for it in items][:50],
-            "clickable": {str(i): it.get("show", it["text"]) + ("（灰暗）" if it.get("dim") else "")
-                          for i, it in enumerate(choices)},
-        }, ensure_ascii=False)
+            **view,
+            "clickable": {str(i): label(it) for i, it in enumerate(choices)},
+        }, self.ctx - 700 - tokens(SYSTEM), ("tried", "lessons", "method", "notes", "recent", "player_votes", "facts"))
         prefix = "剛才那裡沒反應，換個地方。" if self.feedback else ""
         self.think(prefix + "思考中…")
 
@@ -1617,7 +1715,7 @@ class Agent:
             self.consider("ui", text)
             if text:
                 self.think(prefix + text)
-        live.limit, live.busy = 120, self.busy
+        live.limit, live.busy, live.changed = 120, self.busy, self.change_watch()
         try:
             reply = self.ask(self.cfg["model"], SYSTEM, prompt, ACTION_SCHEMA, live)
         except TooSlow:
@@ -1665,7 +1763,9 @@ class Agent:
             return target
         name = simple(re.sub(r"^\s*\d+\s*[:：.、]\s*", "", target).strip("「」\"' ").split("（灰暗）")[0])
         for i, c in enumerate(choices):
-            if name and name in (simple(c["text"]), simple(c.get("show", ""))):
+            # 選項後面附有顏色與位置說明，只比對前面的文字
+            if name and (name in (simple(c["text"]), simple(c.get("show", "")))
+                         or name.split("（")[0].split("(")[0] == simple(c["text"])):
                 return str(i)
         lead = re.match(r"\s*(\d+)\s*[:：.、]", target)
         return lead.group(1) if lead else target
@@ -1778,7 +1878,7 @@ class Agent:
             if time.time() - start > 900:
                 raise Handback("戰鬥超過 15 分鐘")
             self.stop.wait(0.7 if self.delay else 0)
-            missing = 0 if self.fighting(self.look()) else missing + 1
+            missing = 0 if self.fighting(self.look(hud=True)) else missing + 1
 
     def pause(self, want):
         """用空白鍵切換暫停，並看畫面有沒有在動來確認。"""
@@ -1980,12 +2080,12 @@ class Agent:
                 if not sped and self.cfg.get("fast", True) and len(deployed) >= 3 and not alarm:
                     self.win.press(KEYS["F"])  # 先站穩再加速
                     sped = True
-                self.stop.wait(0.3 if self.delay else 0)
-                items = self.look()
+                self.stop.wait(0.1 if self.delay else 0)
+                items = self.look(hud=True)
             except UserBusy:
                 stopped = False
                 self.standby(items)
-                items = self.look()
+                items = self.look(hud=True)
             missing = 0 if self.fighting(items) else missing + 1
             if missing >= 3:
                 break
@@ -2056,7 +2156,7 @@ class Agent:
             if not picked:
                 return None
             self.stop.wait(0.4 if self.delay else 0)
-            now_left = self.read_battle(self.look())[2]
+            now_left = self.read_battle(self.look(hud=True))[2]
             if left is None or now_left is None or now_left < left:
                 return {"from": grab, **picked}
             bad.append(picked["to"])
@@ -2069,9 +2169,10 @@ class Agent:
             return self.lessons
         system = ("你是《明日方舟》集成戰略教練。根據操作紀錄更新經驗，寫成「遇到什麼畫面時，應該做什麼」。"
                   "玩家的認同與不認同是參考意見，學習背後的判斷方式，不要寫成固定動作或絕對禁止。"
-                  "只根據紀錄，不可編造；合併重複內容，刪除被推翻的經驗，最多 20 條，用繁體中文。")
-        user = json.dumps({"theme": self.theme, "mode": MODES[self.mode][0],
-                           "lessons": self.lessons, "log": self.log[-30:]}, ensure_ascii=False)
+                  "只根據紀錄，不可編造；合併重複內容，刪除被推翻的經驗，最多 12 條，每條 40 字以內，用繁體中文。")
+        log = [{**e, "screen": e["screen"][:8]} if isinstance(e, dict) else e for e in self.log[-30:]]
+        user = fit({"theme": self.theme, "mode": MODES[self.mode][0], "lessons": self.lessons, "log": log},
+                   self.ctx - 700 - tokens(system), ("log", "lessons"))
         found = self.ask(self.cfg["model"], system, user, LESSON_SCHEMA)["lessons"]
         found = [str(x).strip()[:200] for x in found if str(x).strip()][:20]
         return found or self.lessons

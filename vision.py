@@ -183,8 +183,10 @@ def dim_flags(image, items):
     return out
 
 
-def preview(image, items, mark=None, width=384):
-    """畫出 DeepSeek 看到的內容：綠框是亮的文字、灰框是灰暗的、藍框是圖示、紅圈是上次點的位置。"""
+def preview(image, items, mark=None, width=384, icons=None):
+    """畫出 DeepSeek 看到的內容。
+
+    綠框可互動、灰框暫時不能按、黃框資訊、白框說明文字、藍框圖示、紅圈是上次點的位置；背景不框。"""
     import base64
     import io
     from PIL import ImageDraw
@@ -196,8 +198,10 @@ def preview(image, items, mark=None, width=384):
         x, y, w, h = (it.get(k, 0) * scale for k in ("x", "y", "w", "h"))
         draw.rectangle((x - w / 2 - 1, y - h / 2 - 1, x + w / 2 + 1, y + h / 2 + 1), outline=color)
     for it in items:
-        box(it, "#9a9a9a" if it.get("dim") else "#35e06a")
-    for icon in find_icons(image, items):
+        kind = it.get("kind", "button")
+        box(it, "#ffd23c" if kind == "info" else "#8a8a8a" if it.get("dim") else
+            "#35e06a" if kind == "button" else "#ffffff")
+    for icon in find_icons(image, items) if icons is None else icons:
         box(icon, "#4aa3ff")
     if mark:
         x, y = mark[0] * small.size[0], mark[1] * small.size[1]
@@ -255,3 +259,68 @@ def card_levels(image, spots, read):
         if digits and 0 <= i < len(out) and 1 <= int(digits) <= 90:
             out[i] = int(digits)
     return out
+
+
+def color_name(rgb):
+    """把顏色說成一般用語，讓只讀文字的模型也知道。"""
+    import colorsys
+    hue, sat, value = colorsys.rgb_to_hsv(*(float(c) / 255 for c in rgb))
+    if value < 0.16:
+        return "黑色"
+    if sat < 0.16:
+        return "白色" if value > 0.85 else "淺灰" if value > 0.6 else "灰色" if value > 0.32 else "深灰"
+    hue *= 360
+    name = ("紅" if hue < 15 or hue >= 340 else "橘" if hue < 40 else "黃" if hue < 68 else "綠" if hue < 165
+            else "青" if hue < 190 else "藍" if hue < 255 else "紫" if hue < 300 else "粉紅")
+    return ("深" if value < 0.5 else "") + name + ("" if value < 0.5 else "色")
+
+
+def place_name(x, y, size):
+    """大概的位置，例如右下。"""
+    side = "左" if x < size[0] / 3 else "右" if x > size[0] * 2 / 3 else "中"
+    level = "上" if y < size[1] / 3 else "下" if y > size[1] * 2 / 3 else ""
+    return ("正中間" if side == "中" else side + "側") if not level else side + level
+
+
+def classify(image, items):
+    """替每段文字標上類別與底色：button 可互動、info 資訊數字、text 說明文字。"""
+    import re
+    import numpy as np
+    rgb = np.asarray(image.convert("RGB")).astype("int16")
+    height, width = rgb.shape[:2]
+
+    def patch(left, top, right, bottom):
+        part = rgb[max(0, int(top)):max(0, int(bottom)), max(0, int(left)):max(0, int(right))].reshape(-1, 3)
+        return (np.median(part, axis=0), float(part.std(axis=0).mean())) if len(part) >= 6 else None
+    for it in items:
+        text, w, h = it["text"].replace(" ", ""), it.get("w", 0), it.get("h", 0)
+        if not w or not h:
+            continue
+        left, right, top, bottom = it["x"] - w / 2, it["x"] + w / 2, it["y"] - h / 2, it["y"] + h / 2
+        near = [patch(left, top - h * 0.2, right, top), patch(left, bottom, right, bottom + h * 0.2),
+                patch(left - h * 0.35, top, left - 2, bottom), patch(right + 2, top, right + h * 0.35, bottom)]
+        near = [p for p in near if p]
+        if not near:
+            continue
+        base = np.median([p[0] for p in near], axis=0)
+        it["color"] = color_name(base)
+        it["where"] = place_name(it["x"], it["y"], (width, height))
+        # 按鈕是一塊有邊界的底色：文字旁邊平整，往外走一段距離顏色就變了
+        # 允許一邊有花紋或漸層
+        flat = sum(p[1] < 34 and abs(p[0] - base).max() < 42 for p in near) >= max(1, len(near) - 1)
+        edges = 0
+        for dx, dy in ((0, -1), (0, 1), (-1, 0), (1, 0)):
+            for far in (0.7, 1.1, 1.6, 2.4, 3.4):
+                cx = it["x"] + dx * (w / 2 + h * far)
+                cy = it["y"] + dy * (h / 2 + h * far)
+                spot = patch(cx - h * 0.2, cy - h * 0.2, cx + h * 0.2, cy + h * 0.2)
+                if spot and abs(spot[0] - base).max() > 24:
+                    edges += 1
+                    break
+        if re.fullmatch(r"[\d/.,%:：+\-◂◀<>xX×LVlv]+", text):
+            it["kind"] = "info"
+        elif flat and edges >= 3 and len(text) <= 10:
+            it["kind"] = "button"
+        else:
+            it["kind"] = "text"
+    return items
