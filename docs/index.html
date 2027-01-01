@@ -6,7 +6,9 @@
 <title>大肥魚：把明日方舟交給本機 DeepSeek</title>
 <meta name="description" content="按一下 P，讓本機 DeepSeek 操作明日方舟視窗。下載與安裝教學。">
 <style>
-:root{--water:#edf3ff;--deep:#17306e;--fish:#3159e0;--foam:#fff;--line:#bccdf2;--muted:#4a5f94}
+:root{color-scheme:light;--water:#edf3ff;--deep:#17306e;--fish:#3159e0;--foam:#fff;--line:#bccdf2;--muted:#4a5f94;--num:#3159e0;--stage:#17306e}
+:root[data-look=dark]{color-scheme:dark;--water:#22252c;--deep:#e8ebf2;--fish:#3f66ea;--foam:#2d313b;--line:#4c5363;--muted:#b1b9ca;--num:#a9bfff;--stage:#181a20}
+.look{position:absolute;top:16px;right:max(24px,calc(50% - 456px));font:inherit;font-size:.95rem;color:var(--deep);background:var(--foam);border:1px solid var(--line);border-radius:10px;min-height:44px;padding:6px 16px;cursor:pointer}
 *{box-sizing:border-box}
 html{scroll-behavior:smooth}
 body{margin:0;background:var(--water);color:var(--deep);font:17px/1.75 "PingFang TC","Microsoft JhengHei UI","Microsoft JhengHei","Noto Sans CJK TC","Noto Sans TC",sans-serif}
@@ -18,7 +20,7 @@ h3{font-size:1.15rem}
 p{margin:8px 0;max-width:38em}
 a{color:inherit;text-underline-offset:4px}
 :focus-visible{outline:3px solid var(--deep);outline-offset:3px}
-.hero{padding:56px 0 36px;display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:32px;align-items:center}
+.hero{padding:84px 0 36px;display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:32px;align-items:center}
 .hero>img{width:100%;max-height:360px;object-fit:contain}
 .pad{background:var(--foam);border:1px solid var(--line);border-radius:16px;padding:20px 22px;max-width:520px;margin:18px 0}
 .pad ul{list-style:none;padding:0;margin:8px 0 14px}
@@ -27,18 +29,18 @@ a{color:inherit;text-underline-offset:4px}
 .ok .lamp{background:#1a9b50}
 .hint{font-weight:700;margin:0}
 .hero p{font-size:1.15rem;margin:18px 0 26px}
-.get{display:inline-block;background:var(--fish);color:var(--foam);text-decoration:none;font-weight:700;font-size:1.1rem;padding:14px 26px;border-radius:12px}
+.get{display:inline-block;background:var(--fish);color:#fff;text-decoration:none;font-weight:700;font-size:1.1rem;padding:14px 26px;border-radius:12px}
 .get:hover{background:#2446b5}
 .meta{flex-basis:100%;color:var(--muted);font-size:.95rem}
 .actions{display:flex;flex-wrap:wrap;gap:14px 24px;align-items:center}
-.stage{position:relative;background:var(--deep);border-radius:18px;height:340px;overflow:hidden;margin:12px 0 10px;color:var(--foam)}
+.stage{position:relative;background:var(--stage);border-radius:18px;height:340px;overflow:hidden;margin:12px 0 10px;color:#fff}
 .banner{position:absolute;top:0;left:50%;transform:translate(-50%,-110%);background:var(--fish);color:#fff;font-weight:800;padding:8px 20px;border-radius:0 0 12px 12px;white-space:nowrap;transition:transform .35s}
 .banner span{display:block;font-weight:400;font-size:.92rem;color:#dfe7ff}
 .on .banner{transform:translate(-50%,0)}
 .modes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));gap:14px;margin:18px 0}
 .modes div{background:var(--foam);border:1px solid var(--line);border-radius:14px;padding:18px 20px}
 .modes p{margin:6px 0 0}
-.ver{display:grid;grid-template-columns:150px minmax(0,1fr);gap:4px 24px;padding:18px 0;border-top:1px solid var(--line)}
+.ver{display:grid;grid-template-columns:190px minmax(0,1fr);gap:4px 24px;padding:18px 0;border-top:1px solid var(--line)}
 .ver h3{font-size:1.3rem}.ver span{color:var(--muted);font-size:.95rem}.ver ul{margin:0;padding-left:1.2em}
 .ver b{display:inline-block;background:var(--fish);color:#fff;font-size:.8rem;border-radius:6px;padding:1px 8px;margin-left:8px;vertical-align:middle}
 @media(max-width:560px){.ver{grid-template-columns:minmax(0,1fr)}}
@@ -51,7 +53,7 @@ a{color:inherit;text-underline-offset:4px}
 section{padding:44px 0}
 ol.steps{list-style:none;counter-reset:s;margin:0;padding:0;border-top:2px solid var(--deep)}
 ol.steps>li{counter-increment:s;display:grid;grid-template-columns:64px minmax(0,1fr);padding:22px 0;border-bottom:1px solid var(--line)}
-ol.steps>li::before{content:counter(s);font-size:2rem;font-weight:900;line-height:1.1;color:#3159e0}
+ol.steps>li::before{content:counter(s);font-size:2rem;font-weight:900;line-height:1.1;color:var(--num)}
 code{font-family:Consolas,"SFMono-Regular",monospace;font-size:.95em}
 .keys{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0 20px;padding:0;list-style:none}
 .keys li{background:var(--foam);border:1px solid var(--line);border-bottom-width:4px;border-radius:9px;min-width:52px;text-align:center;padding:7px 14px;font-weight:700}
@@ -62,13 +64,19 @@ details{border-bottom:1px solid var(--line);padding:14px 0}
 summary{font-weight:700;cursor:pointer}
 .risk{background:var(--foam);border-radius:16px;padding:26px 28px}
 footer{padding-top:24px;padding-bottom:48px;color:var(--muted)}
-@media(max-width:760px){.hero{grid-template-columns:minmax(0,1fr);padding-top:36px}.hero>img{max-height:230px;object-position:left}}
+@media(max-width:760px){.hero{grid-template-columns:minmax(0,1fr);padding-top:76px}.hero>img{max-height:230px;object-position:left}}
 @media(max-width:560px){.stage{height:380px}.node{padding:6px 11px;font-size:.9rem}.fish{width:104px}ol.steps>li{grid-template-columns:44px minmax(0,1fr)}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}html{scroll-behavior:auto}}
 #check{margin:0 0 20px;padding:14px 18px;border-radius:12px;background:#3159e0;color:#fff}#check[hidden]{display:none}#check button{margin-left:12px;padding:6px 14px;border:0;border-radius:8px;background:#fff;color:#17306e;font:inherit;cursor:pointer}
 </style>
+<script>
+// 先決定配色再顯示，避免閃一下；沒選過就跟著系統
+(()=>{let look='';try{look=localStorage.getItem('look')||''}catch{}
+document.documentElement.dataset.look=look||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light')})();
+</script>
 </head>
 <body>
+<button class="look" id="look" type="button"></button>
 <main>
 <header class="hero">
   <div>
@@ -118,16 +126,17 @@ footer{padding-top:24px;padding-bottom:48px;color:var(--muted)}
   </div>
   <p>紅燈是還沒準備好，綠燈是可以使用。沒有安裝 Ollama 時，它會打開下載頁；沒有模型時，會先問你要不要下載。</p>
   <ol class="steps">
-    <li><div><h3>選擇主題和模式</h3><p>有特別要求就寫在「補充說明」，例如「ESC 是返回」，再按「儲存設定」。</p></div></li>
+    <li><div><h3>選擇主題和模式</h3><p>有特別要求就寫在「補充說明」，例如「ESC 是返回」，會自動儲存。「補充說明」在「玩法」分頁。</p></div></li>
     <li><div><h3>切到明日方舟，按 P</h3><p>視窗上方出現「大肥魚正在操作」，下方會即時顯示它在想什麼。</p></div></li>
     <li><div><h3>再按 P，或按「停止」</h3><p>控制權會立刻還給你。停止後，它會整理這次的經驗，下次操作時參考。</p></div></li>
   </ol>
   <p>用「自主學習」時，可以評價它目前的思路：按 K 是認同，按 L 是不認同，介面操作和戰鬥都可以。評價只是參考，它會學習想法，不會照抄動作，也不會因為一次倒讚就不再嘗試。</p>
   <p>它想了很久（通常 20 秒以上）還沒決定時按 L，意思會變成「想太久、沒有意義」。它會馬上停下來，改用簡短的題目直接決定，以後在類似畫面也會少想一點。提示框會提醒你什麼時候可以這樣按。</p>
   <p>按錯了，再按另一個鍵就能抵銷。</p>
-  <p>想知道它卡在哪裡，勾選「顯示 DeepSeek 看到的畫面」。綠框是可以互動的，灰框是暫時不能按，黃框是數字資訊，白框是說明文字，藍框是圖示，紅圈是上次點的位置。沒有框的是背景。</p>
+  <p>想知道它卡在哪裡，在「玩法」分頁勾選「顯示 DeepSeek 看到的畫面」。綠框是可以互動的，灰框是暫時不能按，黃框是數字資訊，白框是說明文字，藍框是圖示，紅圈是上次點的位置。沒有框的是背景。</p>
   <p>想臨時自己動手，直接操作就好。大肥魚會待機，等你停手 5 秒才接手，滑鼠輕微晃動不算。待機時可以選擇等待，或在旁邊學你的操作。</p>
-  <p>提示框是半透明的，擋到畫面時，按住旁邊的「拖曳」移開，位置會記住。想換快捷鍵，在控制台點一下那個按鍵，再按你要的鍵，會自動儲存。如果和別的功能重複，會顯示「K 已被『正讚』使用」這樣的提示，直接改按別的鍵就好。按「預設」會恢復成 P、K、L。</p>
+  <p>想換配色，按視窗左下角的「切換成灰暗」或「切換成明亮」，操作途中也可以切換。</p>
+  <p>提示框是半透明的，擋到畫面時，按住旁邊的「拖曳」移開，位置會記住。想換快捷鍵，在「快捷鍵」分頁點一下那個按鍵，再按你要的鍵，會自動儲存。如果和別的功能重複，會顯示「K 已被『正讚』使用」這樣的提示，直接改按別的鍵就好。按「預設」會恢復成 P、K、L。</p>
 </section>
 
 <section id="modes">
@@ -140,10 +149,10 @@ footer{padding-top:24px;padding-bottom:48px;color:var(--muted)}
     <div><h3>刷錢</h3><p>難度選 0，走到商店把源石錠存進投資系統，存完就退出重開。</p></div>
   </div>
   <h3>它會試不同玩法，再整理成方法</h3>
-  <p>前 6 輪輪流嘗試不同分隊、幹員、助戰、技能和路線，並記下每輪成績。每 3 輪由 DeepSeek 整理一次方法，之後多用成績最好的，偶爾再試新的。按「查看目前方法」可以看到比較結果。</p>
+  <p>前 6 輪輪流嘗試不同分隊、幹員、助戰、技能和路線，並記下每輪成績。每 3 輪由 DeepSeek 整理一次方法，之後多用成績最好的，偶爾再試新的。在「進階」分頁按「查看目前方法」，可以看到比較結果。</p>
   <p>界園會優先招募有專屬加成的電弧：先拿輔助招募券，沒有時從助戰找。選到特勤分隊會自帶電弧，助戰就留給其他主力。</p>
   <p>遇到不認得的畫面，它會先自己試圖示、空白處，再返回上一頁。發現自己在幾個畫面間打轉時，會停用剛才的做法，按左上角返回上一步，改走別條路。</p>
-  <p>進入戰鬥時，它會先暫停思考，再解除暫停部署。陌生的地圖會自己找能放的格子，先守住藍門。扣血或敵人靠近藍門時，會立刻暫停並優先補人。拿起幹員後，它會等地板變綠再選位置。部署完會輪流點選幹員開技能。想親自示範打法，可以關掉「陌生地圖自己打」。</p>
+  <p>進入戰鬥時，它會先暫停思考，再解除暫停部署。陌生的地圖會自己找能放的格子，先守住藍門。扣血或敵人靠近藍門時，會立刻暫停並優先補人。拿起幹員後，它會等地板變綠再選位置。部署完會輪流點選幹員開技能。想親自示範打法，可以在「玩法」分頁關掉「陌生地圖自己打」。</p>
   <h3 style="margin-top:28px;margin-bottom:12px">第一次刷錢，先示範一輪</h3>
   <ol class="steps">
     <li><div><h3>用「一般學習」玩一輪</h3><p>從開始探索、選分隊、招募、打第一層，到商店投資，最後放棄探索。</p></div></li>
@@ -172,11 +181,11 @@ footer{padding-top:24px;padding-bottom:48px;color:var(--muted)}
 <section>
   <h2>常見問題</h2>
   <details><summary>按 P 沒有反應</summary><p>先點一下遊戲畫面再按。仍然沒反應時，看「操作權限」是不是紅燈，是的話按「修正」。</p></details>
-  <details><summary>怎麼更新或移除</summary><p>按大肥魚視窗下方的「更新版本」就會自動更新。也可以下載新的安裝檔，如果大肥魚還開著，它會問你要不要關閉。設定和學習紀錄都會保留。要移除時，到 Windows「設定」的應用程式清單，選「大肥魚」解除安裝。</p></details>
-  <details><summary>一鍵啟動找不到明日方舟</summary><p>按「遊戲位置」，選擇明日方舟、鷹角啟動器或模擬器的捷徑，只要選一次。如果打開的是啟動器，還要在裡面按開始遊戲，燈才會變綠。</p></details>
-  <details><summary>我用的是模擬器，或視窗標題不同</summary><p>先按一次「儲存設定」，再按 Win + R，輸入 <code>notepad %LOCALAPPDATA%\Fatfish\config.json</code>，把 <code>window_titles</code> 改成和視窗標題完全相同的文字，然後重新啟動。</p></details>
+  <details><summary>怎麼更新或移除</summary><p>按大肥魚視窗左下角的「更新版本」就會自動更新。也可以下載新的安裝檔，如果大肥魚還開著，它會問你要不要關閉。設定和學習紀錄都會保留。要移除時，到 Windows「設定」的應用程式清單，選「大肥魚」解除安裝。</p></details>
+  <details><summary>一鍵啟動找不到明日方舟</summary><p>在「進階」分頁按「遊戲位置」，選擇明日方舟、鷹角啟動器或模擬器的捷徑，只要選一次。如果打開的是啟動器，還要在裡面按開始遊戲，燈才會變綠。</p></details>
+  <details><summary>我用的是模擬器，或視窗標題不同</summary><p>先在「進階」分頁按一次「儲存設定」，再按 Win + R，輸入 <code>notepad %LOCALAPPDATA%\Fatfish\config.json</code>，把 <code>window_titles</code> 改成和視窗標題完全相同的文字，然後重新啟動。</p></details>
   <details><summary>顯示連不上 Ollama</summary><p>按 Ollama 旁邊的「啟動」，等燈變綠後再試一次。</p></details>
-  <details><summary>暫存檔放在哪裡</summary><p>按大肥魚下方的「打開資料夾」就能看到。暫存會自動清除，也可以按「清除暫存」。設定、學習內容和備份都不會刪除。</p></details>
+  <details><summary>暫存檔放在哪裡</summary><p>按「進階」分頁的「打開資料夾」就能看到。暫存會自動清除，也可以按「清除暫存」。設定、學習內容和備份都不會刪除。</p></details>
   <details><summary>出現「Ollama 錯誤 500」怎麼辦</summary><p><b>先重新安裝 Ollama。</b>如果紀錄裡寫著 <code>llama-server binary not found</code>，代表 Ollama 的資料夾缺少檔案，和電腦快慢無關。已有玩家這樣解決。</p><ol><li>關閉大肥魚，再從右下角系統匣退出 Ollama。</li><li>按 Ollama 旁邊的「修復」，或到 <a href="https://ollama.com/download/windows">Ollama 下載頁</a>下載安裝檔。</li><li>直接安裝，不要先解除安裝，否則模型可能會被刪除。</li><li>重新打開 Ollama 和大肥魚。</li></ol><p>重裝後又缺檔，檢查防毒軟體的隔離紀錄。</p><p>如果紀錄寫的是<b>記憶體不足</b>，大肥魚會自動重試並減輕負擔。還是不行，就關掉直播、瀏覽器分頁等程式，或把模型改成 <code>deepseek-r1:8b</code>。</p></details>
   <details><summary>反應太慢</summary><p>模型大於可用的記憶體時會特別慢。例如可用 9 GB 時，14b 就很勉強。可以改用較小的模型，例如把「模型」改成 <code>deepseek-r1:8b</code>，按「儲存設定」，再按「下載」。速度會變快，但判斷可能變差。</p></details>
 </section>
@@ -187,6 +196,10 @@ footer{padding-top:24px;padding-bottom:48px;color:var(--muted)}
 </main>
 <footer><a href="https://github.com/SQXSG/Deepseek-ai-A">在 GitHub 查看原始碼</a></footer>
 <script>
+const root=document.documentElement,lookButton=document.getElementById('look'),beta=v=>'Beta.'+v;
+const nameLook=()=>{lookButton.textContent=root.dataset.look==='dark'?'切換成明亮':'切換成灰暗'};
+lookButton.onclick=()=>{root.dataset.look=root.dataset.look==='dark'?'light':'dark';nameLook();try{localStorage.setItem('look',root.dataset.look)}catch{}};
+nameLook();
 const stage=document.getElementById('stage'),fish=document.getElementById('fish'),say=document.getElementById('say'),btn=document.getElementById('toggle'),think=document.getElementById('think'),why={'招募':'隊伍還缺治療，先招募','作戰':'生命還夠，打一場普通作戰','商店':'有源石錠，去商店看看'},nodes=[...document.querySelectorAll('.node')];
 let timer=null,i=0;
 function step(){
@@ -207,10 +220,10 @@ btn.onclick=toggle;
 addEventListener('keydown',e=>{if(e.key.toLowerCase()==='p'&&!e.repeat&&!e.ctrlKey&&!e.metaKey&&!e.altKey)toggle()});
 (async()=>{try{
   const list=await (await fetch('changelog.json',{cache:'no-cache'})).json();
-  document.getElementById('newest').textContent='最新版 '+list[0].version+'，';
+  document.getElementById('newest').textContent='最新版 '+beta(list[0].version)+'，';
   document.getElementById('log').replaceChildren(...list.map((v,k)=>{
     const d=document.createElement('div'),a=document.createElement('div'),h=document.createElement('h3'),t=document.createElement('span'),u=document.createElement('ul');
-    d.className='ver';h.textContent=v.version;t.textContent=v.date;
+    d.className='ver';h.textContent=beta(v.version);t.textContent=v.date;
     if(!k){const n=document.createElement('b');n.textContent='最新';h.append(n)}
     v.changes.forEach(c=>{const li=document.createElement('li');li.textContent=c;u.append(li)});
     a.append(h,t);d.append(a,u);return d}));
@@ -218,7 +231,7 @@ addEventListener('keydown',e=>{if(e.key.toLowerCase()==='p'&&!e.repeat&&!e.ctrlK
   const from=new URLSearchParams(location.search).get('from');
   if(/^\d+\.\d+\.\d+$/.test(from||'')){ // 從大肥魚按「更新版本」打開：檢查完自動關閉
     const num=v=>v.split('.').reduce((s,n)=>s*1000+ +n,0),box=document.getElementById('check'),text=document.createElement('span'),keep=document.createElement('button');
-    const found=num(list[0].version)>num(from)?'找到新版 '+list[0].version+'，大肥魚會自動下載安裝。':'你的 '+from+' 已經是最新版。';
+    const found=num(list[0].version)>num(from)?'找到新版 '+beta(list[0].version)+'，大肥魚會自動下載安裝。':'你的 '+beta(from)+' 已經是最新版。';
     let left=5;keep.textContent='保留這頁';box.append(text,keep);box.hidden=false;
     const tick=()=>{text.textContent=found+left+' 秒後自動關閉這一頁。';if(left--)return;clearInterval(run);keep.remove();window.close();setTimeout(()=>{text.textContent=found+'你的瀏覽器不允許自動關閉，可以直接關掉這一頁。'},400)};
     const run=setInterval(tick,1000);tick();

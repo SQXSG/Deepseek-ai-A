@@ -17,6 +17,7 @@ import update
 from brain import KEYS, MODES, THEMES, Agent, Finished, Formulas, Handback, Load, Plays, UserBusy, ask_ollama
 from eyes import Eyes
 from hotkeys import HOTKEYS
+from panel import COLORS, Panel, Tile  # noqa: F401
 from version import VERSION
 from vision import Reader, find_icons, preview
 
@@ -30,6 +31,7 @@ PLAY_FILE = DATA / "plays.json"
 
 DEFAULTS = {
     "hotkey": "P",
+    "look": "light",  # 明亮 light、灰暗 dark
     "window_titles": ["明日方舟", "Arknights"],  # 必須和視窗標題完全相同
     "model": "deepseek-r1:14b",
     "game_path": "",  # 遊戲或啟動器捷徑
@@ -370,7 +372,9 @@ class UserWatch:
                 self.touch()
 
 
-class App:
+class App(Panel):
+    TIMES, MEMORY, FPS = TIMES, MEMORY, FPS
+
     def __init__(self):
         import tkinter as tk
         self.tk = tk
@@ -405,106 +409,8 @@ class App:
         root.resizable(False, False)
         if (HERE / "fatfish.ico").exists():
             root.iconbitmap(str(HERE / "fatfish.ico"))
-        self.make_launchpad()
-        box = tk.Frame(root, padx=16, pady=14)
-        box.pack(side="left", anchor="n")
-        self.status = tk.Label(box, font=("Microsoft JhengHei UI", 13, "bold"),
-                               anchor="w", justify="left", wraplength=440)
-        self.status.grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
-        tk.Label(box, text="肉鴿主題").grid(row=1, column=0, sticky="w")
-        self.theme = tk.StringVar(value=self.cfg["theme"])
-        tk.OptionMenu(box, self.theme, *THEMES, command=lambda _: self.save_settings()).grid(
-            row=1, column=1, sticky="w")
-        tk.Label(box, text="模式").grid(row=2, column=0, sticky="nw", pady=4)
-        modes = tk.Frame(box)
-        modes.grid(row=2, column=1, sticky="w")
-        self.mode = tk.StringVar(value=self.cfg["mode"])
-        for key, (name, about) in MODES.items():
-            tk.Radiobutton(modes, text=f"{name}：{about}", value=key, variable=self.mode,
-                           command=self.save_settings).pack(anchor="w")
-        self.learned = tk.Label(box, anchor="w", fg="#3159e0")
-        self.learned.grid(row=3, column=1, sticky="w")
-        tk.Label(box, text="快捷鍵").grid(row=4, column=0, sticky="w")
-        self.hotkey, self.like, self.dislike = (tk.StringVar(value=self.cfg[k]) for k in hotkeys.NAMES)
-        self.listening, self.listen_down, self.key_buttons = None, set(), {}
-        keys = tk.Frame(box)
-        keys.grid(row=4, column=1, sticky="w", pady=(2, 0))
-        for name, title in hotkeys.NAMES.items():
-            tk.Label(keys, text=title).pack(side="left")
-            button = tk.Button(keys, text=self.cfg[name], width=7, bg="white", takefocus=False,
-                               command=lambda n=name: self.listen_for(n))
-            button.pack(side="left", padx=(2, 8))
-            self.key_buttons[name] = button
-        tk.Button(keys, text="預設", command=self.normal_keys).pack(side="left")
-        self.key_note = tk.Label(box, text="點一下按鍵，再按你要的鍵", anchor="w", fg="#5b6785")
-        self.key_note.grid(row=5, column=1, sticky="w")
-        tk.Label(box, text="模型").grid(row=6, column=0, sticky="w")
-        self.model = tk.Entry(box, width=36)
-        self.model.insert(0, self.cfg["model"])
-        self.model.grid(row=6, column=1, sticky="w", pady=4)
-        tk.Label(box, text="補充說明").grid(row=7, column=0, sticky="nw")
-        self.goal = tk.Text(box, width=44, height=2)
-        self.goal.insert("1.0", self.cfg["goal"])
-        self.goal.grid(row=7, column=1)
-        buttons = tk.Frame(box)
-        buttons.grid(row=8, column=1, sticky="w", pady=6)
-        self.halt_button = tk.Button(buttons, text="停止", state="disabled", bg="#3159e0", fg="white",
-                                     disabledforeground="#b9c8f7", width=6,
-                                     command=lambda: self.finish("你按了停止"))
-        self.halt_button.pack(side="left", padx=(0, 8))
-        tk.Button(buttons, text="儲存設定", command=self.save_settings).pack(side="left")
-        tk.Button(buttons, text="查看目前方法", command=self.show_method).pack(side="left", padx=8)
-        tk.Button(buttons, text="一鍵刪除", bg="#d93025", fg="white",
-                  command=self.ask_delete).pack(side="left")
-        about = tk.Frame(box)
-        about.grid(row=15, column=0, columnspan=2, sticky="we", pady=(6, 0))
-        tk.Label(about, text=f"版本 {VERSION}").pack(side="left")
-        self.update_button = tk.Button(about, text="更新版本", command=self.ask_update)
-        self.update_button.pack(side="right")
-        tk.Button(about, text="打開資料夾", command=self.open_folder).pack(side="left", padx=(10, 4))
-        tk.Button(about, text="清除暫存", command=lambda: self.clean_cache(True)).pack(side="left")
-        self.auto_clean = tk.BooleanVar(value=self.cfg["auto_clean"])
-        tk.Checkbutton(about, text="自動清除", variable=self.auto_clean,
-                       command=self.toggle_clean).pack(side="left")
-        fights = tk.Frame(box)
-        fights.grid(row=9, column=1, sticky="w")
-        votes = tk.Frame(box)
-        votes.grid(row=11, column=0, columnspan=2, sticky="w")
-        limits = tk.Frame(box)
-        limits.grid(row=12, column=0, columnspan=2, sticky="w")
-        tk.Label(limits, text="大肥魚最高思考時間").pack(side="left")
-        names = {v: k for k, v in TIMES.items()}
-        self.limit = tk.StringVar(value=names.get(self.cfg["max_minutes"], "3 小時"))
-        tk.OptionMenu(limits, self.limit, *TIMES, command=lambda _: self.save_settings()).pack(side="left")
-        sights = tk.Frame(box)
-        sights.grid(row=13, column=0, columnspan=2, sticky="w")
-        self.memory = tk.StringVar(value={v: k for k, v in MEMORY.items()}.get(self.cfg["num_ctx"], "4096（預設）"))
-        self.fps = tk.StringVar(value={v: k for k, v in FPS.items()}.get(self.cfg["fps"], "自動（預設）"))
-        for name, var, options in (("記憶長度", self.memory, MEMORY), ("每秒看畫面", self.fps, FPS)):
-            tk.Label(sights, text=name).pack(side="left")
-            tk.OptionMenu(sights, var, *options, command=lambda _: self.save_settings()).pack(side="left", padx=(0, 8))
-        self.see = tk.BooleanVar(value=self.cfg["see"])
-        tk.Checkbutton(votes, text="顯示 DeepSeek 看到的畫面", variable=self.see,
-                       command=self.toggle_see).pack(side="left")
-        idle = tk.Frame(box)
-        idle.grid(row=10, column=0, columnspan=2, sticky="w")
-        tk.Label(idle, text="我操作滑鼠或鍵盤時，大肥魚：").pack(side="left")
-        self.idle_mode = tk.StringVar(value=self.cfg["idle_mode"])
-        for key, name in (("wait", "等待"), ("learn", "學習")):
-            tk.Radiobutton(idle, text=name, value=key, variable=self.idle_mode,
-                           command=self.save_settings).pack(side="left")
-        self.pause_think = tk.BooleanVar(value=self.cfg["pause_think"])
-        self.fast = tk.BooleanVar(value=self.cfg["fast"])
-        tk.Checkbutton(fights, text="作戰暫停思考", variable=self.pause_think,
-                       command=self.save_settings).pack(side="left")
-        self.battle_self = tk.BooleanVar(value=self.cfg["battle_self"])
-        tk.Checkbutton(fights, text="陌生地圖自己打", variable=self.battle_self,
-                       command=self.save_settings).pack(side="left")
-        tk.Checkbutton(fights, text="2 倍速（F）", variable=self.fast,
-                       command=self.save_settings).pack(side="left")
-        self.logbox = tk.Text(box, width=54, height=7, state="disabled")
-        self.logbox.grid(row=14, column=0, columnspan=2)
-        self.show_learned()
+        self.make_vars()
+        self.build()
         self.make_overlay()
         self.idle_text()
         for window in (root, self.overlay, self.grip):
@@ -515,31 +421,11 @@ class App:
         threading.Thread(target=self.watch, daemon=True).start()
 
     # 啟動台 ---------------------------------------------------------------
-    def make_launchpad(self):
-        tk, font = self.tk, "Microsoft JhengHei UI"
-        pad = tk.Frame(self.root, bg="white", padx=16, pady=12)
-        pad.pack(side="left", fill="y")
-        self.hint = tk.Label(pad, text="正在檢查…", bg="white", fg="#17306e", anchor="w",
-                             justify="left", wraplength=380, font=(font, 11, "bold"))
-        self.hint.grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 8))
-        self.rows, self.checks = {}, {}
-        rows = [("game", "明日方舟", "啟動", self.start_game),
-                ("ollama", "Ollama", "啟動", self.fix_ollama),
-                ("model", "DeepSeek 模型", "下載", self.get_model),
-                ("rights", "操作權限", "修正", self.restart_as_admin)]
-        for i, (key, name, action, command) in enumerate(rows, 1):
-            light = tk.Label(pad, text="●", bg="white", fg="#9aa3b5", font=(font, 16))
-            light.grid(row=i, column=0)
-            tk.Label(pad, text=name, bg="white", width=15, anchor="w", font=(font, 11)).grid(row=i, column=1)
-            text = tk.Label(pad, text="檢查中", bg="white", width=18, anchor="w", font=(font, 10))
-            text.grid(row=i, column=2)
-            button = tk.Button(pad, text=action, command=command, width=8)
-            button.grid(row=i, column=3, pady=2)
-            self.rows[key] = (light, text, button)
-        tk.Button(pad, text="一鍵啟動", command=self.start_all, bg="#3159e0", fg="white",
-                  font=(font, 12, "bold")).grid(row=5, column=0, columnspan=3, sticky="we", pady=(10, 0))
-        tk.Button(pad, text="遊戲位置", command=self.choose_game, width=8).grid(
-            row=5, column=3, pady=(10, 0))
+    def icon_path(self):
+        return HERE / "fatfish.ico"
+
+    def save_cfg(self):
+        save(CONFIG_FILE, self.cfg)
 
     def watch(self):
         """每 2 秒檢查一次，在背景執行。"""
@@ -558,37 +444,6 @@ class App:
                 self.messages.append(("log", f"狀態檢查失敗：{e}", 0))
                 time.sleep(10)
             time.sleep(2)
-
-    def show_checks(self, state):
-        self.checks = state
-        words = {"game": ("已啟動", "未啟動"), "ollama": ("已啟動", "未啟動"),
-                 "model": ("已安裝", "未安裝"), "rights": ("正常", "需要系統管理員")}
-        for key, (light, text, button) in self.rows.items():
-            ok = state[key]
-            if key == "model" and not state["ollama"]:
-                ok = None
-            broken = ok == "broken"
-            if key == "ollama":
-                button.config(text="修復" if broken else "啟動")
-            if broken:
-                ok = False
-            light.config(fg={True: "#1a9b50", False: "#d93025", None: "#9aa3b5"}[ok])
-            text.config(text={True: words[key][0], False: words[key][1],
-                              None: "等待上方項目啟動"}[ok] if not broken else "安裝不完整")
-            button.config(state="normal" if ok is False else "disabled")
-        if not state["game"]:
-            hint = "請先啟動明日方舟"
-        elif not state["ollama"]:
-            hint = "請啟動 Ollama"
-        elif state["ollama"] == "broken":
-            hint = "Ollama 缺少檔案，請按「修復」重新安裝"
-        elif not state["model"]:
-            hint = "請下載 DeepSeek 模型"
-        elif state["rights"] is False:
-            hint = "遊戲以系統管理員執行，請按「修正」重開大肥魚"
-        else:
-            hint = f"全部就緒，切到明日方舟按 {self.cfg['hotkey']}"
-        self.hint.config(text=hint)
 
     def choose_game(self):
         from tkinter import filedialog
@@ -819,6 +674,7 @@ class App:
         return items
 
     def show_method(self):
+        self.show_tab("start")  # 結果寫在紀錄裡
         d = self.plays.of(self.cfg["theme"], self.cfg["mode"])
         self.write(f"【{self.cfg['theme']}・{MODES[self.cfg['mode']][0]}】" +
                    (d["method"] or "還沒有方法，完成 3 輪後會自動整理"))
@@ -831,13 +687,18 @@ class App:
                                  f"這個模式試過 {self.plays.of(self.cfg['theme'], self.cfg['mode'])['runs']} 輪")
 
     def idle_text(self, note=""):
-        self.status.config(text=f"{note}\n待命中：切到明日方舟，按 {self.cfg['hotkey']} 交給大肥魚".strip())
+        self.note = note if len(note) <= 24 else note[:23] + "…"  # 完整內容在紀錄裡
+        if self.checks:
+            self.show_checks(self.checks)
+        else:
+            self.show_status()
 
     def write(self, text):
         self.logbox.config(state="normal")
         self.logbox.insert("end", text + "\n")
         self.logbox.see("end")
         self.logbox.config(state="disabled")
+        self.tail.config(text=text)
 
     def listen_for(self, name):
         """點了快捷鍵欄位：等玩家按下新的鍵。再點一次就取消。"""
@@ -851,14 +712,13 @@ class App:
         self.listening = name
         self.key_note.focus_set()  # 避免按的字跑進「模型」或「補充說明」
         self.listen_down = {vk for vk in hotkeys.WATCHED if self.win.key_hit(vk, False)[0]}  # 之前按的不算
-        self.key_buttons[name].config(text="請按鍵", bg="#dbe5ff")
-        self.key_note.config(text=f"正在等你按「{hotkeys.NAMES[name]}」的新按鍵", fg="#2748c4")
+        self.key_buttons[name].config(text="請按鍵", kind="pick")
+        self.say_key(f"正在等你按「{hotkeys.NAMES[name]}」的新按鍵", "link")
 
-    def end_listen(self, note="點一下按鍵，再按你要的鍵", color="#5b6785"):
+    def end_listen(self, note="點一下按鍵，再按你要的鍵", ink="muted"):
         self.listening = None
-        for name, var in (("hotkey", self.hotkey), ("like", self.like), ("dislike", self.dislike)):
-            self.key_buttons[name].config(text=var.get(), bg="white")
-        self.key_note.config(text=note, fg=color)
+        self.show_keys()
+        self.say_key(note, ink)
 
     def listen(self):
         """只有在等待輸入、而且控制台在最前面時才看按鍵。"""
@@ -875,13 +735,14 @@ class App:
             return
         why = hotkeys.problem(name, hits[0], {n: self.cfg[n] for n in hotkeys.NAMES})
         if why:  # 繼續等，可以直接改按別的鍵
-            self.key_buttons[name].config(bg="#fbdcd8")
-            self.key_note.config(text=why, fg="#b02a1d")
+            self.key_buttons[name].config(kind="clash")
+            self.say_key(why, "bad")
             return
         key = hotkeys.CODES[hits[0]]
         {"hotkey": self.hotkey, "like": self.like, "dislike": self.dislike}[name].set(key)
-        self.end_listen(f"「{hotkeys.NAMES[name]}」改成 {key}", "#15703a")
+        self.end_listen(f"「{hotkeys.NAMES[name]}」改成 {key}", "ok")
         self.save_settings()
+        self.show_keys()
 
     def normal_keys(self):
         if self.state != "idle":
@@ -889,13 +750,29 @@ class App:
             return
         for name, var in (("hotkey", self.hotkey), ("like", self.like), ("dislike", self.dislike)):
             var.set(hotkeys.NORMAL[name])
-        self.end_listen("已恢復預設：P、K、L", "#15703a")
+        self.end_listen("已恢復預設：P、K、L", "ok")
         self.save_settings()
+        self.show_keys()
+
+    def show_settings(self):
+        """讓畫面上的選項和設定一致。"""
+        for name in ("theme", "mode", "idle_mode", "hotkey", "like", "dislike",
+                     "auto_clean", "see", "pause_think", "fast", "battle_self"):
+            getattr(self, name).set(self.cfg[name])
+        for var, options, value, normal in ((self.limit, TIMES, self.cfg["max_minutes"], "3 小時"),
+                                            (self.memory, MEMORY, self.cfg["num_ctx"], "4096（預設）"),
+                                            (self.fps, FPS, self.cfg["fps"], "自動（預設）")):
+            var.set({v: k for k, v in options.items()}.get(value, normal))
+
+    def keep_text(self):
+        """離開輸入框時自動儲存；沒有改就不動。"""
+        if self.state == "idle" and (self.model.get().strip(), self.goal.get("1.0", "end").strip()) != (
+                self.cfg["model"], self.cfg["goal"]):
+            self.save_settings()
 
     def save_settings(self):
         if self.state != "idle":
-            self.theme.set(self.cfg["theme"])
-            self.mode.set(self.cfg["mode"])
+            self.show_settings()
             self.write("請先停止操作，再修改設定")
             return
         keys = [self.hotkey.get(), self.like.get(), self.dislike.get()]
@@ -955,6 +832,7 @@ class App:
                 if value:
                     self.install_update(value)
                     return self.root.after(30, self.tick)
+                self.updating = False
                 self.update_button.config(state="normal")
             elif kind == "learned":
                 self.write(value)
@@ -969,7 +847,6 @@ class App:
         self.state, self.agent = "idle", None
         self.show_overlay("")
         self.show_view(None)
-        self.halt_button.config(state="disabled")
         self.idle_text(f"已停止：{reason}")
         if self.cfg["auto_clean"]:
             self.clean_cache()
@@ -981,25 +858,25 @@ class App:
             self.write("請先停止操作，再刪除")
             return
         tk, theme = self.tk, self.cfg["theme"]
-        d = tk.Toplevel(self.root, padx=20, pady=16)
+        skin = self.skin
+        d = tk.Toplevel(self.root, padx=skin.px(22), pady=skin.px(18), bg=skin.c["bg"])
         d.title("一鍵刪除")
         d.transient(self.root)
         d.resizable(False, False)
         steps, battles = self.formulas.count(theme)
-        tk.Label(d, justify="left", text=(
-            f"要刪除哪些學習紀錄？\n\n只刪「{theme}」：{steps} 個步驟、{battles} 場戰鬥和嘗試成績\n"
-            "全部刪除：所有主題的紀錄，以及整理過的經驗\n\n"
-            "設定會保留。刪除前會備份一份，下次刪除時覆蓋。")).pack(anchor="w")
-        row = tk.Frame(d)
-        row.pack(anchor="e", pady=(14, 0))
+        self.label(d, (f"要刪除哪些學習紀錄？\n\n只刪「{theme}」：{steps} 個步驟、{battles} 場戰鬥和嘗試成績\n"
+                       "全部刪除：所有主題的紀錄，以及整理過的經驗\n\n"
+                       "設定會保留。刪除前會備份一份，下次刪除時覆蓋。")).pack(anchor="w")
+        row = self.frame(d)
+        row.pack(anchor="e", pady=(skin.px(16), 0))
 
         def choose(everything):
             d.destroy()
             self.delete_learned(everything)
-        tk.Button(row, text="取消", command=d.destroy).pack(side="left")
-        tk.Button(row, text="只刪這個主題", command=lambda: choose(False)).pack(side="left", padx=8)
-        tk.Button(row, text="全部刪除", bg="#d93025", fg="white",
-                  command=lambda: choose(True)).pack(side="left")
+        Tile(row, skin, "取消", d.destroy, 90).pack(side="left")
+        Tile(row, skin, "只刪這個主題", lambda: choose(False), 130).pack(side="left", padx=skin.px(8))
+        Tile(row, skin, "全部刪除", lambda: choose(True), 110, kind="danger").pack(side="left")
+        self.dark_title(d)
         d.grab_set()
 
     def delete_learned(self, everything):
@@ -1035,6 +912,7 @@ class App:
             return
         webbrowser.open(update.site(VERSION))
         self.finish("準備更新")
+        self.updating = True
         self.update_button.config(state="disabled")
         threading.Thread(target=self.fetch_update, daemon=True).start()
 
@@ -1087,8 +965,11 @@ class App:
         self.round += 1
         key, mode = self.cfg["hotkey"], self.cfg["mode"]
         doing = "大肥魚正在學習" if mode == "watch" else "大肥魚正在操作"
-        self.status.config(text=f"{doing}（{MODES[mode][0]}），按 {key} 停止")
-        self.halt_button.config(state="normal")
+        self.note = f"{doing}（{MODES[mode][0]}）"
+        if self.listening:
+            self.end_listen("沒有更改")
+        self.hint.config(text=f"按 {key} 停止")
+        self.show_status()
         votes = f"　{self.cfg['like']} 認同　{self.cfg['dislike']} 不認同" if mode == "auto" else ""
         self.doing, self.resting = f"{doing}　按 {key} 停止{votes}", False
         self.flash = self.banner_now = None

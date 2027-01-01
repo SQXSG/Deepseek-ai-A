@@ -122,6 +122,24 @@ try:
     assert app.cfg["fps"] == 0 and app.fps.get().startswith("自動")
     assert fatfish.checks.memory_left() > 0
     print("CHECKS OK", round(fatfish.checks.memory_left(), 1), "GB")
+    # 明亮與灰暗切換：紀錄和還沒儲存的文字都要留著
+    app.write("LOOK TEST")
+    app.goal.insert("end", "keep me")
+    app.look_button.invoke()
+    assert app.cfg["look"] == "dark" and "灰" not in app.look_button["text"]
+    assert json.loads(fatfish.CONFIG_FILE.read_text(encoding="utf-8"))["look"] == "dark"
+    assert "LOOK TEST" in app.logbox.get("1.0", "end") and "keep me" in app.goal.get("1.0", "end")
+    assert app.root["bg"] == fatfish.COLORS["dark"]["bg"] and app.rows["ollama"][1]["text"] == "已啟動"
+    app.goal.delete("1.0", "end")
+    for tab in ("play", "keys", "more", "start"):
+        app.nav[tab].invoke()
+        app.root.update()
+        assert app.pages[tab].winfo_manager() and app.nav[tab]["kind"] == "navon"
+    app.mode_cards["hard"].invoke()
+    assert app.cfg["mode"] == "hard" and app.mode_cards["hard"]["kind"] == "pick"
+    app.mode_cards["auto"].invoke()
+    print("LOOK OK")
+    app.show_tab("keys")
     # 自己輸入快捷鍵：真的按鍵；重複時顯示被誰使用，並繼續等
     app.root.deiconify()
     app.root.update()
@@ -219,6 +237,8 @@ try:
     app.start()
     before = len(asked)
     assert pump(lambda: len(asked) > before, 30), "model was not asked"
+    app.look_button.invoke()  # 操作途中也能切換配色
+    assert app.state == "running" and app.halt_button["text"] == "停止" and app.cfg["look"] == "light"
     app.halt_button.invoke()
     assert app.state == "idle" and app.overlay.attributes("-alpha") == 0
     app.mode.set("hard")
