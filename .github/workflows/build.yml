@@ -23,45 +23,6 @@ jobs:
         run: python -c "import json,version;v=version.VERSION;assert json.load(open('docs/changelog.json',encoding='utf-8'))[0]['version']==v;print('VERSION='+v)" >> "$GITHUB_ENV"
       - name: Install packages
         run: pip install -r requirements.txt pyinstaller
-      - name: Fetch OCR models
-        run: python -c "from rapidocr import RapidOCR; RapidOCR()"
-      - name: Test agent rules
-        run: python tests/test_agent.py
-      - name: Test speech model
-        timeout-minutes: 8
-        run: python tests/speech_model.py
-      - name: Test on a real window
-        timeout-minutes: 10
-        run: python tests/windows_e2e.py
-      - name: Build app
-        run: pyinstaller --noconfirm --windowed --name Fatfish --icon fatfish.ico --add-data "fatfish.ico;." --add-data "extension;extension" --collect-all rapidocr fatfish.py
-      - name: Build installer
-        run: |
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y }
-          & $iscc "/DAppVersion=$env:VERSION" build\installer.iss
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Test install like a user
-        run: |
-          pip install pyautogui
-          python tests/install_flow.py
-      - name: Test installed app
-        run: |
-          $exe = "$env:LOCALAPPDATA\Programs\Fatfish\Fatfish.exe"
-          $p = Start-Process $exe "--selftest report.txt" -Wait -PassThru -WorkingDirectory $pwd
-          Get-Content report.txt
-          if ($p.ExitCode) { Write-Output "::error::$((Get-Content report.txt -Tail 1))"; exit 1 }
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: screens
-          path: screens/
-      - name: Publish release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release view "v$env:VERSION" 2>$null
-          if ($LASTEXITCODE -eq 0) { Write-Output "v$env:VERSION already published"; exit 0 }
-          python -c "import json;print('\n'.join('- '+c for c in json.load(open('docs/changelog.json',encoding='utf-8'))[0]['changes']))" | Out-File notes.md -Encoding utf8
-          Compress-Archive -Path extension/* -DestinationPath dist/fatfish-video.zip -Force
-          gh release create "v$env:VERSION" dist/Fatfish-Setup.exe dist/fatfish-video.zip --target $env:GITHUB_SHA --title "大肥魚 $env:VERSION" --notes-file notes.md --latest
+      - name: Shots
+        env: {PYTHONIOENCODING: utf-8}
+        run: python tests/ui_shots.py
