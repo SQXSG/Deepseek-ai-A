@@ -6,7 +6,7 @@
 <style>
 :root{color-scheme:light dark;--bg:#f4f7ff;--ink:#17306e;--soft:#4a5c8f;--line:#a9bbef;--go:#3159e0;--bad:#b02a1d;--ok:#15703a}
 @media (prefers-color-scheme:dark){:root{--bg:#22252c;--ink:#e8ebf2;--soft:#b1b9ca;--line:#596175;--go:#3f66ea;--bad:#ff9a8d;--ok:#7bd79c}}
-body{margin:0;width:320px;padding:16px;box-sizing:border-box;background:var(--bg);color:var(--ink);font:14px/1.6 "Microsoft JhengHei UI","Noto Sans TC",sans-serif}
+body{margin:0;width:350px;padding:16px;box-sizing:border-box;background:var(--bg);color:var(--ink);font:14px/1.6 "Microsoft JhengHei UI","Noto Sans TC",sans-serif}
 header{display:flex;align-items:center;gap:10px;margin-bottom:10px}
 h1{margin:0;font-size:17px}
 #title{font-weight:700;margin:0 0 12px;overflow-wrap:anywhere}
@@ -18,19 +18,36 @@ button:disabled{background:var(--line);cursor:default}
 #state{margin:12px 0 0;color:var(--soft);overflow-wrap:anywhere}
 #state.bad{color:var(--bad)}#state.ok{color:var(--ok)}
 small{display:block;margin-top:10px;color:var(--soft)}
+textarea{width:100%;box-sizing:border-box;min-height:76px;margin-top:8px;padding:8px;border:1px solid var(--line);border-radius:8px;background:transparent;color:inherit;font:13px/1.5 inherit;font-family:inherit;resize:vertical}
+summary{cursor:pointer;min-height:32px;line-height:32px;font-weight:700}details{margin-top:8px}
+h2{display:flex;justify-content:space-between;align-items:center;margin:16px 0 4px;padding-top:12px;border-top:1px solid var(--line);font-size:15px}
+h2 button,li button{width:auto;min-height:30px;margin:0;padding:0 10px;font-size:13px}
+ol{list-style:none;margin:0;padding:0;max-height:190px;overflow-y:auto}
+li{display:flex;gap:8px;align-items:center;padding:6px 0}li div{flex:1;min-width:0}
+li b{display:block;font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}li.now b{font-weight:700}
+li span{display:block;font-size:12px;color:var(--soft)}li.bad span{color:var(--bad)}
 </style>
 </head>
 <body>
 <header><img src="icon48.png" alt="" width="36" height="36"><h1>交給大肥魚學習</h1></header>
 <p id="title">讀取中…</p>
-<label><input type="radio" name="mode" value="auto" checked><span>自動：有字幕讀字幕，沒有就慢速播放，聽語音並看畫面</span></label>
-<label><input type="radio" name="mode" value="full"><span>完整：一律慢速播放，聽語音並看畫面</span></label>
+<button id="go" disabled>加入排隊</button>
+<details id="many"><summary>貼上多個網址</summary>
+<textarea id="links" aria-label="影片網址" placeholder="一行一個 YouTube 或 Bilibili 網址"></textarea>
+<button id="paste" class="line">全部加入排隊</button></details>
+<details id="how"><summary>學習方式</summary>
+<label><input type="radio" name="mode" value="auto" checked><span>自動：有字幕讀字幕，沒有就播放，聽語音並看畫面</span></label>
+<label><input type="radio" name="mode" value="full"><span>完整：一律播放，聽語音並看畫面</span></label>
 <label><input type="radio" name="mode" value="quick"><span>快速：只讀字幕和畫面，約 1 分鐘</span></label>
 <label>播放速度<select id="rate"><option value="0.5">0.5 倍</option><option value="0.75" selected>0.75 倍</option><option value="1">1 倍</option></select></label>
-<button id="go" disabled>開始學習</button>
-<button id="stop" class="line" hidden>停止，用目前的內容學習</button>
+<label><input type="checkbox" id="hidden" checked><span>在背景看：視窗縮到最小</span></label></details>
+<h2><span id="count">排隊</span><button id="hold" class="line" hidden>暫停</button></h2>
 <p id="state" role="status"></p>
-<small>慢速播放時請讓影片分頁留在最前面，可以把影片靜音。內容只會傳到你電腦上的大肥魚。</small>
+<ol id="queue"></ol>
+<button id="stop" class="line" hidden>這支先看到這裡，換下一支</button>
+<button id="retry" class="line" hidden>重試失敗的影片</button>
+<small>播放時一律靜音，看完就從排隊刪掉。內容只會傳到你電腦上的大肥魚。</small>
+<script src="links.js"></script>
 <script src="popup.js"></script>
 </body>
 </html>

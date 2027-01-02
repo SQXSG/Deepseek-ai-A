@@ -1,12 +1,14 @@
 {
   "manifest_version": 3,
   "name": "大肥魚影片學習",
-  "version": "1.0.0",
-  "description": "把 YouTube 或 Bilibili 攻略影片的內容交給本機的大肥魚（DeepSeek）學習。",
+  "version": "1.1.0",
+  "description": "把 YouTube 或 Bilibili 攻略影片排隊，交給本機的大肥魚（DeepSeek）在背景學習。",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAj9Q9j68ZD37XwzbrjVinuIsWWSnExVoQspw3RqIsYNgXKZddfclNj7waVXpAfwO8+09kJ/lZVFMk01zYvlS8GC0LddxM2Ws17UEhfYMaCnK7cHp7DQweqRVYM5o5HDcgZHDWx/tMaKYfk8DOVwD3R+nOIyrF+aP4pEcvB0wXI8RsdyKEUtYDuZ9wu/cf56xz0Br13/z3qf/iXLi/XO9WkTmWtxcRTuMT6/EJfmOl/lxoiv9XC3BFZe13fEmOi0/mngxNtMG8XutlgGSfARrJTXFWxaqm/kprPxwRSPU70W52eIyAdLJl7cFroh8Wsohi1Y0Lf54gWG2cKtNwygdXcwIDAQAB",
   "minimum_chrome_version": "116",
   "permissions": [
-    "scripting"
+    "scripting",
+    "storage",
+    "alarms"
   ],
   "host_permissions": [
     "https://www.youtube.com/*",
@@ -18,7 +20,7 @@
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "交給大肥魚學習",
+    "default_title": "大肥魚影片學習",
     "default_icon": {
       "48": "icon48.png"
     }

@@ -80,6 +80,7 @@ Type: filesandordirs; Name: "{app}\_internal"
 ; 只刪除大肥魚放在桌面的擴充功能檔案
 Type: files; Name: "{userdesktop}\大肥魚擴充功能\icon128.png"
 Type: files; Name: "{userdesktop}\大肥魚擴充功能\icon48.png"
+Type: files; Name: "{userdesktop}\大肥魚擴充功能\links.js"
 Type: files; Name: "{userdesktop}\大肥魚擴充功能\manifest.json"
 Type: files; Name: "{userdesktop}\大肥魚擴充功能\popup.html"
 Type: files; Name: "{userdesktop}\大肥魚擴充功能\popup.js"

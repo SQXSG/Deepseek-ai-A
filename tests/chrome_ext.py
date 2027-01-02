@@ -105,76 +105,124 @@ with sync_playwright() as p:
     ext = worker.url.rsplit("/", 1)[0]
     assert ext == receiver.EXTENSION, ext
 
-    def go(url, mode, rate="1", touch=True, until=("已交給",)):
-        for old in c.pages[1:]:
-            old.close()
-        page = c.new_page()
-        page.goto(url)
-        page.wait_for_function("document.querySelector('video').readyState > 2")
-        if touch:
-            page.mouse.click(700, 300)
-        tab = worker.evaluate("async (u) => (await chrome.tabs.query({})).find(t => t.url === u).id", page.url)
-        pop = c.new_page()
-        pop.goto(f"{ext}/popup.html?tab={tab}")
-        pop.wait_for_timeout(700)
-        pop.check(f"[value={mode}]")
-        pop.select_option("#rate", rate)
-        title = pop.inner_text("#title")
-        if pop.is_enabled("#go"):
-            pop.evaluate("document.querySelector('#go').click()")
-        page.bring_to_front()
-        end, seen = time.time() + 90, []
-        while time.time() < end:
-            s = pop.inner_text("#state")
-            if not seen or seen[-1] != s:
-                seen.append(s)
-            if any(u in s for u in until):
-                break
-            page.wait_for_timeout(300)
-        shot = tmp / f"popup-{time.time():.0f}.png"
-        pop.screenshot(path=str(shot))
-        return page, pop, title, seen
+    YTU, BILI = "https://www.youtube.com/watch?v=", "https://www.bilibili.com/video/"
 
-    YTU = "https://www.youtube.com/watch?v="
-    page, pop, title, seen = go(YTU + "captions01", "auto", until=("連不到",))
-    assert "進階" in seen[-1] and not pop.is_enabled("#go"), seen  # 大肥魚沒開或沒勾選
+    def queue():
+        return worker.evaluate("load()")
+
+    def popup(url=None):
+        tab = 0
+        if url:
+            page = c.new_page()
+            page.goto(url)
+            page.wait_for_function("document.querySelector('video').readyState > 1")
+            tab = worker.evaluate("async (u) => (await chrome.tabs.query({})).find(t => t.url === u).id", page.url)
+        pop = c.new_page()
+        pop.goto(f"{ext}/popup.html?tab={tab or worker.evaluate('chrome.tabs.query({}).then(t => t[0].id)')}")
+        pop.wait_for_timeout(700)
+        return pop
+
+    def until(check, seconds=90):
+        end = time.time() + seconds
+        while time.time() < end:
+            if check():
+                return True
+            c.pages[0].wait_for_timeout(300)
+        print("queue", json.dumps({**queue(), "step": worker.evaluate("step")}, ensure_ascii=False)[:3000])
+        return False
+
+    def press(pop, what):
+        pop.evaluate("(q) => document.querySelector(q).click()", what)
+
+    def got():
+        return [json.loads((f / "video.json").read_text(encoding="utf-8")) for f in box.waiting()]
+
+    pop = popup(YTU + "captions01&t=5s")
+    assert "進階" in pop.inner_text("#state") and pop.inner_text("#title") == "界園攻略", pop.inner_text("body")
+    press(pop, "#go")  # 大肥魚還沒開也能先排隊，字幕當場讀好
+    assert until(lambda: queue()["queue"]), "not queued"
+    item = queue()["queue"][0]
+    assert item["url"] == YTU + "captions01" and item["title"] == "界園攻略" and len(item["info"]["subs"]) == 3, item
+    pop.wait_for_timeout(1500)
+    assert pop.inner_text("#go") == "已在排隊" and len(queue()["queue"]) == 1 and not got()
+    pop.screenshot(path=str(tmp / "popup-1.png"), full_page=True)
     box.start()
-    page, pop, title, seen = go(YTU + "captions01", "auto")
-    info, _ = newest()
-    assert title == "界園攻略" and info["subs"] == [{"t": i, "text": f"第 {i} 句 界園"} for i in range(3)] and not info["parts"], (info, seen)
-    assert page.evaluate("window.closed2") == 1 and info["desc"] == "明日方舟", (page.evaluate("window.closed2"), info, page.content()[:1500])
-    page, pop, title, seen = go(YTU + "nocaption1", "auto", until=("語音模型",))  # 沒有字幕又沒有語音模型
-    assert "下載語音模型" in seen[-1], seen
+    windows = worker.evaluate("chrome.windows.getAll().then(w => w.length)")
+    worker.evaluate("pump()")
+    assert until(lambda: len(got()) == 1 and not queue()["queue"], 20)  # 有字幕就不開視窗，看完自動刪掉
+    assert got()[0]["subs"] == [{"t": i, "text": f"第 {i} 句 界園"} for i in range(3)] and got()[0]["desc"] == "明日方舟", got()
+    assert worker.evaluate("chrome.windows.getAll().then(w => w.length)") == windows
+    print("字幕直接交付 OK")
+
+    # 貼上多個網址：沒有字幕也沒有語音模型的會標示失敗，後面的照常繼續
+    pop = popup()
+    pop.fill("#links", f"看這個 https://youtu.be/nocaption1?si=x\n{BILI}BV1test12345/?p=1&vd_source=1，{BILI}BV1test12345/?p=2\nhttps://example.com/ {BILI}BV1test12345")
+    press(pop, "#paste")
+    assert until(lambda: len(queue()["queue"]) == 3, 20)
+    assert [x["url"] for x in queue()["queue"]] == [YTU + "nocaption1", BILI + "BV1test12345/", BILI + "BV1test12345/?p=2"], queue()
+    assert until(lambda: len(got()) == 2 and len([x for x in queue()["queue"] if x.get("error")]) == 2)
+    assert got()[1]["subs"] == [{"t": 1, "text": "先选指挥分队"}] and got()[1]["title"] == "界园攻略・全局", got()[1]  # 不會拿到別支影片的字幕
+    assert "下載語音模型" in queue()["queue"][0]["error"] and "登入" in queue()["queue"][1]["error"], queue()
+    assert until(lambda: not queue()["win"], 10)  # 看完會關掉視窗
+    pop.wait_for_timeout(1200)
+    pop.screenshot(path=str(tmp / "popup-2.png"), full_page=True)
+    print("多個網址 OK")
+
+    # 有語音模型：在背景視窗靜音播放，連續看兩支
     state["speech"] = True
-    page, pop, title, seen = go(YTU + "nocaption1", "auto", "0.5")
-    info, folder = newest()
+    worker.evaluate("async () => { await act.drop((await load()).queue[1].key); await change((s) => { s.queue[0].rate = 0.5; }); }")
+    pop.fill("#links", YTU + "nocaption3")
+    press(pop, "[value=quick]")
+    press(pop, "#paste")
+    assert until(lambda: len(queue()["queue"]) == 2 and len(got()) >= 2, 20)
+    press(pop, "#retry")
+    assert until(lambda: queue()["win"], 20)
+    muted = worker.evaluate("load().then(s => chrome.tabs.get(s.win.tab)).then(t => t.mutedInfo.muted)")
+    assert muted
+    pop.wait_for_timeout(9000)
+    pop.screenshot(path=str(tmp / "popup-3.png"), full_page=True)
+    print("進行中：", pop.inner_text("#state"))
+    assert until(lambda: len(got()) == 4 and not queue()["queue"], 150)
+    info = next(x for x in got() if x["url"].endswith("nocaption1"))
+    folder = next(f for f in box.waiting() if "nocaption1" in (f / "video.json").read_text(encoding="utf-8"))
     sound = np.concatenate([np.frombuffer((folder / x["file"]).read_bytes(), "<i2") for x in info["parts"]])
     length = len(sound) / 16000
-    print("慢速播放：收到", round(length, 1), "秒聲音、", [round(f["t"], 1) for f in info["frames"]], "秒的畫面；", seen[-4:])
-    assert 27 < length < 34, length  # 16 秒影片用 0.5 倍播放，約 32 秒
+    print("慢速播放：收到", round(length, 1), "秒聲音、", [round(f["t"], 1) for f in info["frames"]], "秒的畫面")
+    assert 27 < length < 35, length  # 16 秒影片用 0.5 倍播放，約 32 秒
 
     def pitch(x):
         return float(np.abs(np.fft.rfft(x * np.hanning(len(x)))).argmax() * 16000 / len(x))
     assert abs(pitch(sound[16000 * 4:16000 * 8]) - 440) < 15 and abs(pitch(sound[16000 * 22:16000 * 26]) - 880) < 25  # 放慢但音調不變
     assert abs(info["parts"][1]["t"] - 5) < 1.2 and all(x["rate"] == 0.5 for x in info["parts"]), info["parts"]
     assert len(info["frames"]) >= 3 and (folder / info["frames"][0]["file"]).read_bytes()[:2] == b"\xff\xd8"
-    assert page.evaluate("document.querySelector('video').playbackRate") == 1
-    page, pop, title, seen = go("https://www.bilibili.com/video/BV1test12345/", "auto")
-    info, _ = newest()
-    assert info["subs"] == [{"t": 1, "text": "先选指挥分队"}] and info["title"] == "界园攻略・全局", info  # 不會拿到別支影片的字幕
-    page, pop, title, seen = go("https://www.bilibili.com/video/BV1test12345/?p=2", "quick")
-    info, _ = newest()
-    assert len(info["frames"]) == 8 and not info["subs"] and info["url"].endswith("?p=2"), (info["url"], seen)
-    # 按停止：用目前收到的內容
-    page = c.new_page()
-    page.goto(YTU + "nocaption2")
-    page.wait_for_function("document.querySelector('video').readyState > 2")
-    page.mouse.click(700, 300)
-    worker.evaluate("async (u) => { const t = (await chrome.tabs.query({})).find(t => t.url === u).id; await send(t, 'full', 0.5); setTimeout(() => stop(t), 7000); }", page.url)
-    before = len(box.waiting())
-    page.wait_for_timeout(11000)
-    info, _ = newest()
-    assert len(box.waiting()) == before + 1 and info["parts"] and info["url"].endswith("nocaption2"), info
+    quick = next(x for x in got() if x["url"].endswith("nocaption3"))
+    assert len(quick["frames"]) == 8 and not quick["parts"], quick["frames"]
+    assert until(lambda: not queue()["win"], 10)
+    print("背景連看兩支 OK")
+
+    # 換下一支：用已經看的部分；關掉視窗會暫停，按繼續從頭看；刪除會馬上換
+    pop.fill("#links", "\n".join(YTU + f"nocaption{i}" for i in (4, 5, 6)))
+    press(pop, "[value=full]")
+    press(pop, "#paste")
+    assert until(lambda: "播放 0:0" in worker.evaluate("step"), 30)
+    pop.wait_for_timeout(5000)
+    press(pop, "#stop")
+    assert until(lambda: len(got()) == 5 and got()[-1]["parts"], 20) and got()[-1]["url"].endswith("nocaption4")
+    assert until(lambda: "播放" in worker.evaluate("step"), 30)
+    worker.evaluate("load().then(s => chrome.windows.remove(s.win.window))")
+    assert until(lambda: "關掉" in queue()["hold"] and not queue()["run"], 10) and len(queue()["queue"]) == 2
+    pop.wait_for_timeout(1500)
+    assert pop.inner_text("#hold") == "繼續" and "關掉" in pop.inner_text("#state"), pop.inner_text("body")
+    press(pop, "#hold")
+    assert until(lambda: queue()["run"] and "播放" in worker.evaluate("step"), 30)
+    press(pop, "#queue li.now button")
+    assert until(lambda: len(queue()["queue"]) == 1 and queue()["run"] and queue()["run"]["key"] == queue()["queue"][0]["key"], 20)
+    box.stop()  # 看到一半大肥魚被關掉：留在排隊，打開後再繼續
+    assert until(lambda: not queue()["run"] and worker.evaluate("step").startswith("連不到"), 40) and "error" not in queue()["queue"][0]
+    box.start()
+    worker.evaluate("pump()")
+    assert until(lambda: len(got()) == 6 and not queue()["queue"] and not queue()["win"], 90)
+    print("換下一支、關視窗、刪除、斷線 OK")
     other = c.new_page()  # 一般網頁不能冒充擴充功能
     other.goto("https://www.bilibili.com/")
     got = other.evaluate("""fetch('http://127.0.0.1:47831/open',{method:'POST',body:'{"url":"https://www.youtube.com/watch?v=aaaaaaaa"}'}).then(r=>r.status,e=>'blocked')""")

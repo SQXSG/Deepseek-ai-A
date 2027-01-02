@@ -616,7 +616,7 @@ class App(Panel):
         waiting = len(self.receiver.waiting())
         later = "停止操作遊戲後開始學習" if self.state == "running" else "馬上開始學習"
         busy = self.video_busy or (f"排隊中：{waiting} 支影片，{later}" if waiting else "")
-        return {"version": VERSION, "speech": speech.ready(DATA / "speech"), "busy": busy, "last": self.video_last}
+        return {"version": VERSION, "speech": speech.ready(DATA / "speech"), "busy": busy, "last": self.video_last, "waiting": waiting}
 
     @staticmethod
     def speech_ready():

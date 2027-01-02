@@ -1,34 +1,93 @@
 const $ = (id) => document.getElementById(id);
-const OK = /^https:\/\/(www\.youtube\.com\/(watch\?|shorts\/)|www\.bilibili\.com\/(.*\/)?video\/BV)/;
-let tab;
+const send = (m) => chrome.runtime.sendMessage(m);
+const plain = (s) => (s || '').replace(/( - YouTube|_哔哩哔哩_bilibili)$/, '');
+let tab, link, adding = false, note = '', shown = '';
+
+function row(x, s) {
+  const li = document.createElement('li'), box = document.createElement('div'), name = document.createElement('b'), about = document.createElement('span'), del = document.createElement('button');
+  const now = x.key === s.run;
+  li.className = x.error ? 'bad' : now ? 'now' : '';
+  name.textContent = name.title = x.title || x.url.replace('https://www.', '');
+  about.textContent = x.error || (now ? '正在看' : '');
+  del.textContent = '刪除';
+  del.className = 'line';
+  del.setAttribute('aria-label', `刪除 ${name.textContent}`);
+  del.onclick = async () => { await send({ do: 'drop', with: x.key }); refresh(); };
+  box.append(name, about);
+  li.append(box, del);
+  return li;
+}
 
 function show(s) {
-  const app = s.app || {};
-  const mine = s.busy || s.tab === tab; // 別支影片的結果不顯示在這裡
-  const bad = (mine && s.error) || s.offline;
-  $('state').className = bad ? 'bad' : mine && s.step && !s.busy && !app.busy ? 'ok' : '';
-  $('state').textContent = bad || (s.busy ? `${s.step}…` : app.busy ? app.busy : mine && s.step ? app.last || s.step : '');
-  $('go').disabled = !tab || s.busy || Boolean(s.offline);
-  $('go').hidden = s.busy;
-  $('stop').hidden = !s.busy;
+  if (!s?.queue) { // 更新了檔案，但 Chrome 還在執行舊版
+    $('title').textContent = '擴充功能有新版本';
+    $('state').textContent = '按下按鈕後，再打開一次就會使用新版。';
+    $('go').textContent = '使用新版';
+    $('go').disabled = false;
+    $('go').onclick = () => chrome.runtime.reload();
+    for (const id of ['many', 'how', 'queue', 'hold']) $(id).hidden = true;
+    return;
+  }
+  const app = s.app || {}, left = s.queue.filter((x) => !x.error).length;
+  const bad = s.offline || (s.hold && left ? s.hold : '');
+  const study = app.busy || app.last || '';
+  $('state').className = s.offline ? 'bad' : '';
+  $('state').textContent = note || bad || (s.run && s.step ? s.step : s.step || (s.run ? '準備中' : '')) || study || s.last;
+  $('count').textContent = left ? `排隊 ${left} 支` : s.queue.length ? `${s.queue.length} 支沒看成` : '沒有排隊的影片';
+  $('hold').hidden = !left;
+  $('hold').textContent = s.hold ? '繼續' : '暫停';
+  $('hold').onclick = async () => { await send({ do: 'hold', with: !s.hold }); refresh(); };
+  $('stop').hidden = !s.run;
+  $('retry').hidden = !s.queue.some((x) => x.error);
+  if (!$('hidden').matches(':focus')) $('hidden').checked = s.hidden;
+  const look = JSON.stringify([s.queue, s.run]);
+  if (look !== shown) { // 內容有變才重畫，按鈕才不會按到一半消失
+    shown = look;
+    $('queue').replaceChildren(...s.queue.map((x) => row(x, s)));
+  }
+  const inside = s.queue.some((x) => x.url === link && !x.error);
+  $('go').disabled = !link || adding || inside;
+  $('go').textContent = adding ? '讀取字幕中…' : inside ? '已在排隊' : '加入排隊';
 }
 
 async function refresh() {
-  show(await chrome.runtime.sendMessage({ ask: true }));
+  show(await send({ ask: true }).catch(() => null));
 }
+
+async function add(urls, from) {
+  adding = true;
+  note = '';
+  refresh();
+  const r = await send({ add: { urls, tab: from, mode: document.querySelector('[name=mode]:checked').value, rate: Number($('rate').value) } });
+  adding = false;
+  note = r.error || (r.full ? '排隊最多 50 支，等看完一些再加' : from ? '' : `加入 ${r.added} 支${r.added < urls.length ? '，其他的已經在排隊了' : ''}`);
+  setTimeout(() => { note = ''; }, 4000);
+  refresh();
+}
+
+$('go').onclick = () => add([link], tab);
+$('paste').onclick = async () => {
+  const urls = videoLinks($('links').value);
+  if (urls.length) {
+    await add(urls);
+    $('links').value = '';
+  } else {
+    note = '沒有找到 YouTube 或 Bilibili 影片網址';
+    setTimeout(() => { note = ''; }, 4000);
+    refresh();
+  }
+};
+$('hidden').onchange = () => send({ do: 'hidden', with: $('hidden').checked });
+$('stop').onclick = () => send({ do: 'stop' });
+$('retry').onclick = async () => { await send({ do: 'retry' }); refresh(); };
 
 (async () => {
   const given = Number(new URLSearchParams(location.search).get('tab'));
   const found = given ? await chrome.tabs.get(given) : (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
-  tab = OK.test(found?.url || '') ? found.id : 0;
-  $('title').textContent = tab ? found.title.replace(/( - YouTube|_哔哩哔哩_bilibili)$/, '') : '請先打開一支 YouTube 或 Bilibili 影片';
+  link = videoLink(found?.url || '');
+  tab = found?.id;
+  $('title').textContent = link ? plain(found.title) : '打開 YouTube 或 Bilibili 影片，或在下面貼上網址';
+  if (!link) $('many').open = true;
   await refresh();
   setInterval(refresh, 1000);
 })();
-
-$('go').onclick = () => {
-  $('go').disabled = true;
-  chrome.runtime.sendMessage({ send: tab, mode: document.querySelector('[name=mode]:checked').value, rate: Number($('rate').value) });
-};
-
-$('stop').onclick = () => chrome.runtime.sendMessage({ stop: true });
