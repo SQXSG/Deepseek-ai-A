@@ -913,16 +913,15 @@ class App(Panel):
 
     def change_theme(self):
         """換主題後，載入這個主題的選擇；有特勤幹員而且還沒問過就問一次。"""
-        old = self.cfg["theme"]
         self.save_settings()
         self.show_picks()
         theme = self.cfg["theme"]
-        if theme != old and theme in picks.STARS and "star" not in self.cfg["picks"].get(theme, {}):
+        if self.state == "idle" and theme in picks.STARS and "star" not in self.cfg["picks"].get(theme, {}):
             self.ask_star(theme)
 
     def ask_star(self, theme):
         star, skin = picks.STARS[theme], self.skin
-        d = tk.Toplevel(self.root, padx=skin.px(22), pady=skin.px(18), bg=skin.c["bg"])
+        d = self.tk.Toplevel(self.root, padx=skin.px(22), pady=skin.px(18), bg=skin.c["bg"])
         d.title("優先招募")
         d.transient(self.root)
         d.resizable(False, False)
