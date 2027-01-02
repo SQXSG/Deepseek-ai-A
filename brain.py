@@ -882,6 +882,7 @@ class Tap:
 # 代理 ----------------------------------------------------------------------
 class Agent:
     """一次交接：從按下快捷鍵到交還控制權。"""
+    level_set = None  # 這次已經調好的 (主題, 難度)，遊戲會記住，不必每輪重調
 
     def __init__(self, win, read, ask, cfg, lessons, formulas, stop, plays=None,
                  say=print, think=lambda t: None, delay=0.35, thumb=thumbnail, tap=Tap,
@@ -935,6 +936,7 @@ class Agent:
         self.deposits = self.deposit_misses = self.refreshes = 0
         self.got_star, self.squad, self.tried = False, "", set()
         self.fights = 0
+        self.level_done, self.level_tries = False, 0
         self.combo, self.lost_pick = "", set()  # 這輪選的招募組合；找不到的指定項目
 
     # 共用
@@ -1636,6 +1638,7 @@ class Agent:
         self.dead, self.counts, self.used, self.trail = set(), {}, set(), []
         self.stuck = self.rescues = self.asked_here = 0
         self.feedback, self.last = "", ""
+        self.level_set, self.level_done = None, False  # 玩家可能改過難度，重新確認
 
     # 示範屬於哪個目標
     @property
@@ -1965,7 +1968,7 @@ class Agent:
         step = self.voucher_step(items)
         if step:
             return step
-        rule = None if self.leaving else self.choice_rule(items)
+        rule = None if self.leaving else self.level_rule(items) or self.choice_rule(items)
         if rule and self.formulas.vote_score(self.theme, self.sig, rule[1]) <= -2:
             rule = None  # 多次不認同內建的選擇，改由 DeepSeek 判斷
         if rule:
@@ -2018,6 +2021,9 @@ class Agent:
                 continue
             if (do.get("text", "").endswith("分队") and do["text"] != self.squad) or (do.get("text") in COMBO_WORDS and do["text"] != self.combo):
                 self.used.add(id(step))  # 分隊由每輪的嘗試決定
+                continue
+            if self.level and self.at_home(items) and (THEMES[self.theme][1] in do.get("text", "") or "难度" in do.get("text", "")):
+                self.used.add(id(step))  # 難度由設定決定，不照以前的示範改
                 continue
             if self.deposit_done and "投资" in do.get("text", ""):
                 self.used.add(id(step))
@@ -2189,6 +2195,135 @@ class Agent:
             self.say("沒有選出編號，先選練度最高的")
         return take(pool[0], f"練度最高：{pool[0]['show']}")
 
+    # 難度：上下捲動的數字盤，越上面越難，按「選擇」確定
+    @property
+    def level(self):
+        """這輪要用的難度："0" 到 "18"、"max"，或空字串（自動）。刷錢固定 0。"""
+        if self.mode == "money":
+            return "0"
+        return str(self.wish.get("level") or ("max" if self.mode == "hard" else ""))
+
+    def dial(self, items):
+        """是不是選難度的畫面。回傳 {nums: {難度: 文字}, cur: 目前的難度, sure: 確定鈕}。"""
+        width, height = self.image.size
+        name, nums, named, sure, about = THEMES[self.theme][1], {}, None, None, False
+        for it in items:
+            text = re.sub(r"\s+", "", simple(it["text"]))
+            about = about or name in text or "难度" in text or "DIFF" in text.upper()
+            if text in ("选择", "确认选择", "确认难度"):
+                sure = it
+            m = re.fullmatch(rf"(?:N|{name})?[·・.\-]?(\d{{1,2}})", text, re.I)
+            if m and int(m[1]) <= 20 and 0.12 < it["x"] / width < 0.64 and 0.08 < it["y"] / height < 0.95:
+                n = int(m[1])
+                if name in text:
+                    named = n
+                elif n not in nums or it.get("h", 0) > nums[n].get("h", 0):
+                    nums[n] = it
+        if not (sure and about) or has(items, "招募"):
+            return None
+        cur, clear = named, named is not None
+        if cur is None and nums:
+            tall = sorted(nums, key=lambda n: -nums[n].get("h", 0))
+            if len(tall) > 1 and nums[tall[0]].get("h", 0) < nums[tall[1]].get("h", 0) * 1.25:  # 大小差不多：選中的在中間
+                tall.sort(key=lambda n: abs(nums[n]["y"] / height - 0.53))
+                clear = abs(nums[tall[0]]["y"] / height - 0.53) < 0.08
+            else:
+                clear = True
+            cur = tall[0]
+        return {"nums": nums, "cur": cur, "sure": sure, "clear": clear}
+
+    def turn_dial(self, want, dial):
+        """把難度轉到 want，回傳 (最後的畫面, 結果)。結果是 "ok"、"locked"（還沒解鎖）或 ""（轉不到）。"""
+        still, sure, blurry = 0, 0, 0
+        size = self.image.size
+        for _ in range(60):
+            cur = dial["cur"]
+            if not dial["clear"] and blurry < 3:  # 可能還在轉動，先看清楚再動
+                blurry += 1
+                self.stop.wait(0.3 if self.delay else 0)
+                dial = self.dial(self.look(full=True)) or dial
+                continue
+            blurry = 0
+            if want.isdigit() and cur == int(want):
+                sure += 1
+                if sure >= 2:  # 數字可能在轉動中讀錯，連續兩次相同才算
+                    return dial, "ok"
+                self.stop.wait(0.3 if self.delay else 0)
+                dial = self.dial(self.look(full=True)) or dial
+                continue
+            sure = 0
+            up = want == "max" if not want.isdigit() else cur is not None and int(want) > cur
+            if want == "0":
+                up = False
+            self.guard()
+            if self.busy():
+                raise UserBusy("玩家正在操作")
+            self.think(f"調整難度：現在 {'看不清楚' if cur is None else f'N{cur}'}，要{'最高' if want == 'max' else f'N{want}'}")
+            self.mark = None
+            near = dial["nums"].get(int(want)) if want.isdigit() else None
+            if near and not still:
+                self.win.click(near["x"], near["y"])
+            else:
+                x = next((i["x"] / size[0] for i in dial["nums"].values()), 0.4)
+                far = not want.isdigit() or cur is None or abs(int(want) - cur) > 3
+                a, c = (0.36, 0.72) if far else (0.46, 0.58)
+                self.win.drag([x, a if up else c], [x, c if up else a], 0.5)
+            self.settle(3)
+            new = None
+            for _ in range(3):  # 轉動中可能讀不到
+                new = self.dial(self.look(full=True))
+                if new:
+                    break
+                self.stop.wait(0.4 if self.delay else 0)
+            if not new:
+                return None, ""
+            still = still + 1 if (new["cur"], set(new["nums"])) == (cur, set(dial["nums"])) else 0
+            dial = new
+            if still >= 2:  # 轉不動：到底了
+                if want in ("max", "0"):
+                    return dial, "ok"
+                return dial, "locked" if up else ""
+        return dial, ""
+
+    def level_rule(self, items):
+        """開始探索前，先把難度調到指定的。回傳 (原因, 動作, 目標)。"""
+        want = self.level
+        if not want or self.level_done:
+            return None
+        if self.carousel(items)[0]:
+            self.level_done = True  # 已經過了選難度
+            return None
+        dial = self.dial(items)
+        name = "最高難度" if want == "max" else f"難度 N{want}"
+        if dial:
+            self.level_done = True
+            dial, result = self.turn_dial(want, dial)
+            if not dial:
+                self.say(f"沒有調到{name}，改由 DeepSeek 判斷")
+                return None
+            now = "" if dial["cur"] is None else f"N{dial['cur']}"
+            if result == "locked":
+                self.say(f"{name} 可能還沒解鎖，改用 {now or '目前的難度'}")
+            elif not result:
+                self.say(f"沒有調到{name}，先用 {now or '目前的難度'}")
+            else:
+                self.say(f"已選{name}" + (f"（{now}）" if want == "max" and now else ""))
+            self.level_set = (self.theme, want)
+            return f"確定{name}", {"text": simple(dial["sure"]["text"])}, dial["sure"]
+        if self.at_home(items) and self.level_set != (self.theme, want) and self.level_tries < 2:
+            level = THEMES[self.theme][1]
+            doors = [i for i in items if level in simple(i["text"])] or [
+                i for i in items if "难度" in simple(i["text"]) and len(i["text"]) <= 8]
+            for door in doors:
+                if re.sub(r"\D", "", door["text"]) == want:
+                    self.level_set = (self.theme, want)
+                    return None
+            if doors:
+                self.level_tries += 1
+                self.allow_again({"text": simple(doors[0]["text"])})
+                return f"開始前先選{name}", {"text": simple(doors[0]["text"])}, doors[0]
+        return None
+
     def choice_rule(self, items):
         """優先招募的幹員、每輪的分隊與路線。回傳 (原因, 動作, 目標)。"""
         if self.at_home(items):
@@ -2338,6 +2473,8 @@ class Agent:
             choices = ticks + choices[:16] + ([i for i in icons if i not in ticks] if more else [])
         word, level = THEMES[self.theme]
         goal = GOALS[self.mode]
+        if self.mode != "money" and self.wish.get("level"):
+            goal += f"難度選{'已解鎖的最高' if self.level == 'max' else ' ' + self.level}。"
         if self.quick:
             goal = f"刷錢。難度選 0，打完第 {self.quick} 場戰鬥就直接退出並放棄探索，馬上開下一輪。"
         if self.leaving:

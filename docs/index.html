@@ -195,7 +195,7 @@ document.documentElement.dataset.look=look||(matchMedia('(prefers-color-scheme:d
   <div class="faq" style="margin-top:24px">
   <details><summary>裝好了，但找不到大肥魚圖示</summary><p>它收在網址列右邊的拼圖圖示裡，照步驟 4 固定出來。拼圖裡也沒有的話，到 <code>chrome://extensions</code> 看看它是不是被關閉了。</p></details>
   <details><summary>出現「資訊清單檔案遺失或無法讀取」</summary><p>選錯資料夾了。請選桌面上的「大肥魚擴充功能」資料夾，不要選整個桌面。</p></details>
-  <details><summary>按鈕是灰的，或顯示「連不到大肥魚」</summary><p>按鈕是灰的，代表目前的分頁不是 YouTube 或 Bilibili 影片，或這支已經在排隊。顯示「連不到大肥魚」時，確認大肥魚開著，而且「進階」分頁有勾選「接收影片學習」。</p></details>
+  <details><summary>按鈕是灰的，或顯示「連不到大肥魚」</summary><p>按鈕是灰的，代表目前的分頁不是 YouTube 或 Bilibili 影片。顯示「連不到大肥魚」時，確認大肥魚開著，而且「進階」分頁有勾選「接收影片學習」。</p></details>
   <details><summary>可以用 Edge 嗎</summary><p>可以試試看，做法相同，網址改成 <code>edge://extensions</code>。我們只用 Chrome 測試過。</p></details>
   <details><summary>怎麼更新或移除</summary><p>更新大肥魚後，桌面的資料夾會一起更新，再按一次大肥魚圖示，按「使用新版」就完成。要移除時，到 <code>chrome://extensions</code> 按「移除」，再刪掉桌面的資料夾。</p></details>
   <details><summary>想自己下載 zip</summary><p>可以下載 <a href="https://github.com/SQXSG/Deepseek-ai-A/releases/latest/download/fatfish-video.zip">fatfish-video.zip</a>，在「下載」資料夾對它按右鍵，選「解壓縮全部」，再選裡面看得到 <code>manifest.json</code> 的資料夾。</p></details>
@@ -204,6 +204,7 @@ document.documentElement.dataset.look=look||(matchMedia('(prefers-color-scheme:d
   <ul class="plain">
     <li><b>有字幕的影片</b>：只讀字幕，不用播放。</li>
     <li><b>沒有字幕的影片</b>：在縮到最小的 Chrome 視窗裡靜音播放，不會蓋住你正在用的畫面。請不要關掉這個視窗，關掉會暫停排隊。</li>
+    <li><b>重複加入</b>：同一支可以排很多次，重複的會標示出來。每一支旁邊都有「刪除」，也可以按「全部刪除」。</li>
     <li><b>大肥魚正在操作遊戲</b>：影片會繼續看，等它停止操作後再交給 DeepSeek 整理。</li>
     <li><b>大肥魚或 Chrome 關掉了</b>：排隊會保留，下次打開再繼續。看到一半的那支會從頭看。</li>
   </ul>
@@ -220,7 +221,7 @@ document.documentElement.dataset.look=look||(matchMedia('(prefers-color-scheme:d
 <section>
   <h2>常見問題</h2>
   <details><summary>找不到 Chrome 擴充功能</summary><p>它在桌面的「大肥魚擴充功能」資料夾裡，不在 Chrome 線上應用程式商店。請照<a href="#video">擴充功能教學</a>加入。</p></details>
-  <details><summary>想指定分隊、招募組合，或優先招募某位幹員</summary><p>在「開始」分頁選好主題後，可以選分隊和組合，每個主題分開記。界園可以勾選「優先電弧」，黑流樹海可以勾選「優先機械師」。選「自動」時，大肥魚會翻到最右邊看完所有選項，再依成績嘗試。</p><p>指定的分隊要先在遊戲裡解鎖。找不到時，它會在紀錄裡說明，並改選其他分隊。</p></details>
+  <details><summary>想指定難度、分隊、招募組合，或優先招募某位幹員</summary><p>在「開始」分頁選好主題後，可以選難度、分隊和組合，每個主題分開記。刷錢固定使用 N0。難度還沒解鎖時，會改用已解鎖的最高難度。界園可以勾選「優先電弧」，黑流樹海可以勾選「優先機械師」。選「自動」時，大肥魚會翻到最右邊看完所有選項，再依成績嘗試。</p><p>指定的分隊要先在遊戲裡解鎖。找不到時，它會在紀錄裡說明，並改選其他分隊。</p></details>
   <details><summary>按 P 沒有反應</summary><p>先點一下遊戲畫面再按。仍然沒反應時，看「操作權限」是不是紅燈，是的話按「修正」。</p></details>
   <details><summary>怎麼更新或移除</summary><p>按大肥魚視窗左下角的「更新版本」就會自動更新。也可以下載新的安裝檔，如果大肥魚還開著，它會問你要不要關閉。設定和學習紀錄都會保留。要移除時，到 Windows「設定」的應用程式清單，選「大肥魚」解除安裝。</p></details>
   <details><summary>一鍵啟動找不到明日方舟</summary><p>在「進階」分頁按「遊戲位置」，選擇明日方舟、鷹角啟動器或模擬器的捷徑，只要選一次。如果打開的是啟動器，還要在裡面按開始遊戲，燈才會變綠。</p></details>

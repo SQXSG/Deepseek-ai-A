@@ -17,8 +17,9 @@ MOST = 400 * 2 ** 20  # 一支影片最多暫存多少
 
 
 class Receiver:
-    def __init__(self, folder, status=lambda: {}, port=PORT, origin=EXTENSION):
+    def __init__(self, folder, status=lambda: {}, port=PORT, origin=EXTENSION, drop=lambda name: None):
         self.folder, self.status, self.port, self.origin = Path(folder), status, port, origin
+        self.drop = drop
         self.server, self.open, self.lock = None, {}, threading.Lock()
 
     def start(self):
@@ -69,6 +70,9 @@ class Receiver:
     def handle(self, path, data):
         if path == "/status":
             return self.status()
+        if path == "/drop":  # 只會刪掉還在等待的影片
+            self.drop(str(data["id"]))
+            return {"ok": True}
         with self.lock:
             if path == "/open":
                 return self.begin(data)

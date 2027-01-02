@@ -1386,6 +1386,71 @@ sets = {t: {b.simple(x) for x in s} for t, s in picks.SQUADS.items()}
 assert {"天师府分队", "堡垒战术分队", "商贾分队", "棋行险着分队"} <= sets["歲的界園志異"] and "多边贸易分队" in sets["沉淪者的黑流樹海"]
 assert set(picks.SQUADS) == set(picks.STARS) | set(b.THEMES) == set(b.THEMES)
 
+# 難度：上下捲動的數字盤，越上面越難；要轉到指定的再按選擇
+class Dial(Win):
+    def __init__(self, cur=3, top=9, show=True, flaky=False, jump=5):
+        super().__init__(None, None, "home")
+        self.cur, self.top, self.show, self.flaky, self.jump, self.took, self.opened, self.reads = cur, top, show, flaky, jump, None, 0, 0
+
+    def capture(self):
+        self.reads += 1
+        if self.now == "home":
+            items = [it("開始探索", 1700, 900)] + ([it("請君入園", 1600, 700)] if self.show else [])
+        elif self.now == "dial":
+            items = [it("DIFFICULTY", 700, 400), it("請君入園", 1200, 200), it("選擇", 1750, 950), it("目標生命上限 -2", 1300, 500)]
+            for n in range(max(0, self.cur - 2), min(self.top, self.cur + 2) + 1):
+                big = n == self.cur
+                if self.flaky and big and self.reads % 3 == 0:
+                    continue  # 轉動中讀不到大數字
+                items.append({"text": str(n), "x": 770, "y": 570 - (n - self.cur) * 190, "w": 60, "h": 120 if big else 60})
+        else:
+            items = [it("充值")]
+        im = Big(items)
+        im.name = f"{self.now}{self.cur}"
+        return im
+
+    def act(self, what):
+        self.did.append(what)
+        if self.now == "home":
+            self.now = "dial" if what == "請君入園" or not self.show else "end"
+            self.opened += self.now == "dial"
+        elif what == "選擇":
+            self.took, self.now = self.cur, "end"
+        elif what.isdigit():
+            self.cur = int(what)
+
+    def drag(self, a, c, d):
+        far = abs(a[1] - c[1]) > 0.3
+        way = 1 if c[1] > a[1] else -1  # 往下拖，上面較難的會出現
+        self.cur = max(0, min(self.top, self.cur + way * (self.jump if far else 1)))
+
+
+def dial_run(mode="auto", level="", theme="歲的界園志異", **kw):
+    w = Dial(**kw)
+    a = agent(w, [], mode=mode)
+    a.cfg["picks"], a.said = {theme: {"level": level}}, []
+    a.say = a.said.append
+    a.ask_step = lambda items, only=None: (_ for _ in ()).throw(AssertionError([i["text"] for i in items])) if w.now != "home" else (
+        w.act("開始探索"), (None, "點擊「開始探索」", "r", "", {"text": "开始探索"}))[1]
+    assert "充值" in a.run(), (w.did, a.said)
+    return w, a
+
+
+for kw in ({}, {"jump": 3}, {"cur": 0}, {"cur": 9}, {"flaky": True}, {"show": False}):
+    for level, want in (("0", 0), ("5", 5), ("6", 6), ("9", 9), ("max", 9), ("15", 9)):
+        w, a = dial_run(level=level, **kw)
+        assert w.took == want, (kw, level, w.took, w.did, a.said)
+        assert any("解鎖" in t for t in a.said) == (level == "15"), a.said
+assert dial_run("money", "9")[0].took == 0  # 刷錢固定 N0
+assert dial_run("hard")[0].took == 9 and dial_run("hard", "4")[0].took == 4
+w, a = dial_run()  # 自動：不去動難度
+assert w.opened == 0 and not w.did[:-1], w.did
+a = agent(Dial(), [])
+a.image = Big([])
+assert a.dial([it("选择", 1750, 950), it("请君入园·12", 700, 500)])["cur"] == 12
+assert a.dial([it("選擇分隊", 900, 50), it("3", 700, 500), it("請君入園", 5, 5)]) is None
+assert picks.levels("歲的界園志異")[:3] == ["自動", "最高", "N0"] and picks.levels("歲的界園志異")[-1] == "N18" and set(picks.LEVELS) == set(b.THEMES)
+
 # 影片學習：只接受自己的擴充功能，收到後整理成心得
 import http.client
 import receiver

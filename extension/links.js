@@ -11,4 +11,4 @@ function videoLink(text) {
   const id = (u.pathname.match(/\/video\/(BV\w{6,14})(\/|$)/) || [])[1], page = Number(u.searchParams.get('p')) || 1;
   return id ? `https://www.bilibili.com/video/${id}/${page > 1 ? `?p=${page}` : ''}` : null;
 }
-const videoLinks = (text) => [...new Set((text.match(/https?:\/\/[^\s"'<>，、。）)]+/g) || []).map(videoLink).filter(Boolean))];
+const videoLinks = (text) => (text.match(/https?:\/\/[^\s"'<>，、。）)]+/g) || []).map(videoLink).filter(Boolean);

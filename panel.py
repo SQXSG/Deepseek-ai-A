@@ -228,7 +228,7 @@ class Panel:
         text, yes = tk.StringVar, tk.BooleanVar
         self.theme, self.mode, self.idle_mode, self.limit, self.memory, self.fps = (text() for _ in range(6))
         self.hotkey, self.like, self.dislike = (text() for _ in range(3))
-        self.squad_pick, self.combo_pick, self.star_pick = text(), text(), yes()
+        self.level_pick, self.squad_pick, self.combo_pick, self.star_pick = text(), text(), text(), yes()
         self.auto_clean, self.see, self.pause_think, self.fast, self.battle_self = (yes() for _ in range(5))
         self.accept_videos = tk.BooleanVar(value=self.cfg["videos"])
         self.listening, self.listen_down, self.tab = None, set(), "start"
@@ -375,13 +375,13 @@ class Panel:
         Select(line, skin, self.theme, THEMES, self.change_theme, 582).pack(side="right")
         line = self.frame(page)
         line.pack(fill="x", pady=(0, px(10)))
-        self.label(line, "分隊", bold=True).pack(side="left")
-        self.squad_select = Select(line, skin, self.squad_pick, [], self.save_picks, 204, size=14)
-        self.squad_select.pack(side="left", padx=(px(8), px(12)))
-        self.label(line, "組合", bold=True).pack(side="left")
-        self.combo_select = Select(line, skin, self.combo_pick, [], self.save_picks, 204, size=14)
-        self.combo_select.pack(side="left", padx=(px(8), px(12)))
-        self.star_switch = Switch(line, skin, self.star_pick, "", self.save_picks, width=150)
+        for name, title, var, width in (("level_select", "難度", self.level_pick, 92), ("squad_select", "分隊", self.squad_pick, 160),
+                                        ("combo_select", "組合", self.combo_pick, 134)):
+            self.label(line, title, bold=True).pack(side="left")
+            pick = Select(line, skin, var, [], self.save_picks, width, size=14)
+            pick.pack(side="left", padx=(px(6), px(8)))
+            setattr(self, name, pick)
+        self.star_switch = Switch(line, skin, self.star_pick, "", self.save_picks, width=128)
         self.show_picks()
         cards = self.frame(page)
         cards.pack(fill="x")
@@ -404,11 +404,15 @@ class Panel:
         """依目前主題換成對應的分隊、組合與特勤幹員。"""
         theme = self.cfg["theme"]
         chosen, star = self.cfg["picks"].get(theme, {}), picks.STARS.get(theme)
+        mode, level = self.cfg["mode"], chosen.get("level", "")
+        fixed = mode == "money"  # 刷錢固定 N0
+        self.level_pick.set("N0" if fixed else f"N{level}" if level.isdigit() else picks.MOST if level or mode == "hard" else picks.AUTO)
         self.squad_pick.set(chosen.get("squad") or picks.AUTO)
         self.combo_pick.set(chosen.get("combo") or picks.AUTO)
         self.star_pick.set(chosen.get("star", True))
         if not getattr(self, "star_switch", None) or not self.star_switch.winfo_exists():
             return  # 畫面還沒建立
+        self.level_select.options = ["N0"] if fixed else [x for x in picks.levels(theme) if mode != "hard" or x != picks.AUTO]
         self.squad_select.options = [picks.AUTO, *picks.SQUADS[theme]]
         self.combo_select.options = [picks.AUTO, *picks.combos(theme)]
         self.star_switch.pack_forget()
@@ -424,6 +428,7 @@ class Panel:
     def pick_mode(self, key):
         self.mode.set(key)
         self.save_settings()
+        self.show_picks()  # 刷錢固定 N0
 
     def page_play(self, page):
         skin, c, px = self.skin, self.skin.c, self.skin.px

@@ -145,8 +145,8 @@ async function add(m) {
     found.push(item);
   }
   const added = await change((s) => {
-    const fresh = found.filter((x) => !s.queue.some((q) => q.url === x.url && !q.error)).slice(0, MOST - s.queue.length);
-    s.queue = s.queue.filter((q) => !fresh.some((x) => x.url === q.url)).concat(fresh);
+    const fresh = found.slice(0, Math.max(0, MOST - s.queue.length)); // 同一支可以排很多次，要不要刪由使用者決定
+    s.queue = s.queue.concat(fresh);
     return fresh.length;
   });
   pump();
@@ -154,6 +154,12 @@ async function add(m) {
 }
 
 const act = {
+  forget: (id) => post('/drop', { id }), // 已經交給大肥魚、還沒整理的
+  clear: async () => {
+    await change((s) => { s.queue = []; s.run = null; });
+    const app = await post('/status').catch(() => ({}));
+    for (const x of app.got || []) await post('/drop', { id: x.id }).catch(() => {});
+  },
   drop: (key) => change((s) => { s.queue = s.queue.filter((x) => x.key !== key); if (s.run?.key === key) s.run = null; }),
   hold: async (on) => {
     const run = await change((s) => { const r = s.run; s.hold = on ? '已暫停' : ''; s.run = on ? null : s.run; return r; });

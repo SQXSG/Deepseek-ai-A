@@ -406,7 +406,8 @@ class App(Panel):
             self.cfg["mode"] = DEFAULTS["mode"]
         self.lessons = load(LESSON_FILE, [])
         self.library = load(VIDEO_FILE, [])
-        self.receiver = Receiver(DATA / "videos", self.video_state)
+        self.receiver = Receiver(DATA / "videos", self.video_state, drop=self.drop_video)
+        self.video_names, self.video_now, self.dropped = {}, "", set()
         self.studying, self.study_cancel, self.study_at = None, threading.Event(), 0.0
         self.video_busy, self.video_last, self.fetching = "", "", None
         self.formulas = Formulas(load(FORMULA_FILE, {}))
@@ -613,10 +614,32 @@ class App(Panel):
 
     def video_state(self):
         """回答擴充功能：能不能聽語音、正在做什麼。"""
-        waiting = len(self.receiver.waiting())
+        folders = self.receiver.waiting()
+        for f in folders:
+            if f.name not in self.video_names:
+                try:
+                    self.video_names[f.name] = json.loads((f / "video.json").read_text(encoding="utf-8"))["title"]
+                except (OSError, ValueError, KeyError):
+                    self.video_names[f.name] = f.name
+        got = [{"id": f.name, "title": self.video_names[f.name], "now": f.name == self.video_now}
+               for f in folders if f.name not in self.dropped]
+        waiting = len(got)
         later = "停止操作遊戲後開始學習" if self.state == "running" else "馬上開始學習"
         busy = self.video_busy or (f"排隊中：{waiting} 支影片，{later}" if waiting else "")
-        return {"version": VERSION, "speech": speech.ready(DATA / "speech"), "busy": busy, "last": self.video_last, "waiting": waiting}
+        return {"version": VERSION, "speech": speech.ready(DATA / "speech"), "busy": busy, "last": self.video_last, "waiting": waiting, "got": got}
+
+    def drop_video(self, name):
+        """擴充功能要求刪掉一支還沒學完的影片。正在學的先停下來再刪。"""
+        folder = next((f for f in self.receiver.waiting() if f.name == name), None)
+        if not folder:
+            return
+        title = self.video_names.get(name, name)
+        self.dropped.add(name)
+        if name == self.video_now:
+            self.study_cancel.set()
+        else:
+            videos.done(folder)
+        self.messages.append(("log", f"已刪除排隊的影片「{title}」", 0))
 
     @staticmethod
     def speech_ready():
@@ -651,7 +674,7 @@ class App(Panel):
                 (self.studying and self.studying.is_alive()) or (self.worker and self.worker.is_alive())):
             return
         self.study_at = time.time() + 2
-        waiting = self.receiver.waiting() if self.cfg["videos"] else []
+        waiting = [f for f in self.receiver.waiting() if f.name not in self.dropped] if self.cfg["videos"] else []
         if waiting:
             self.study_cancel = threading.Event()
             self.studying = threading.Thread(target=self.study_work, args=(waiting[0], self.study_cancel), daemon=True)
@@ -674,6 +697,7 @@ class App(Panel):
             live.limit = 240
             return ask_ollama(self.cfg["model"], system, user, schema, live, cancel, self.cfg["num_ctx"])
         try:
+            self.video_now = folder.name
             title = json.loads((folder / "video.json").read_text(encoding="utf-8"))["title"]
             log(f"開始學習影片「{title}」")
             ears = speech.Ears(DATA / "speech") if speech.ready(DATA / "speech") else None
@@ -691,7 +715,9 @@ class App(Panel):
                 log(self.video_last)
             videos.done(folder)
         except (videos.Stopped, Finished) as e:
-            if isinstance(e, videos.Stopped) or cancel.is_set():
+            if folder.name in self.dropped:
+                pass
+            elif isinstance(e, videos.Stopped) or cancel.is_set():
                 log("先放下影片，停止操作後再繼續學")
             else:  # 例如還沒下載模型
                 log(f"影片還沒學：{e}")
@@ -704,7 +730,9 @@ class App(Panel):
             log(self.video_last)
             videos.done(folder)
         finally:
-            self.video_busy = ""
+            self.video_busy = self.video_now = ""
+            if folder.name in self.dropped:
+                videos.done(folder)
 
     def toggle_see(self):
         """可以在操作途中開關。"""
@@ -910,6 +938,10 @@ class App(Panel):
             return
         pick = {"squad": self.squad_pick.get(), "combo": self.combo_pick.get()}
         pick = {k: "" if v == picks.AUTO else v for k, v in pick.items()}
+        pick["level"] = self.cfg["picks"].get(self.cfg["theme"], {}).get("level", "")
+        level = self.level_pick.get()
+        if self.cfg["mode"] != "money" and not (self.cfg["mode"] == "hard" and level == picks.MOST and not pick["level"]):
+            pick["level"] = "" if level == picks.AUTO else "max" if level == picks.MOST else level[1:]
         self.cfg["picks"] = {**self.cfg["picks"], self.cfg["theme"]: {**pick, "star": bool(self.star_pick.get())}}
         save(CONFIG_FILE, self.cfg)
         self.idle_text("設定已儲存")

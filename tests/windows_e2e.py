@@ -142,11 +142,21 @@ try:
     # 分隊、組合、特勤幹員：跟著主題換，而且各自記住；有特勤幹員的主題第一次會問
     app.show_tab("start")
     assert app.star_switch.winfo_manager() and app.star_switch.text == "優先電弧"
+    app.level_select.pick("N12")
+    app.squad_select.pick("天師府分隊")
+    assert app.cfg["picks"]["歲的界園志異"]["level"] == "12"
+    app.mode_cards["money"].invoke()  # 刷錢固定 N0，但不會忘記原本選的
+    assert app.level_pick.get() == "N0" and app.level_select.options == ["N0"]
+    app.squad_select.pick("特勤分隊")
+    app.mode_cards["hard"].invoke()
+    assert app.level_pick.get() == "N12"
+    app.mode_cards["auto"].invoke()
+    assert app.level_pick.get() == "N12" and app.cfg["picks"]["歲的界園志異"]["level"] == "12"
     app.squad_select.pick("天師府分隊")
     assert app.cfg["picks"]["歲的界園志異"]["squad"] == "天師府分隊"
     app.theme.set("水月與深藍之樹")
     app.change_theme()
-    assert not app.star_switch.winfo_manager() and app.squad_pick.get() == "自動" and "心勝於物分隊" in app.squad_select.options
+    assert not app.star_switch.winfo_manager() and app.squad_pick.get() == app.level_pick.get() == "自動" and app.level_select.options[-1] == "N18" and "心勝於物分隊" in app.squad_select.options
     app.root.deiconify()  # 使用者要點選單，控制台一定是開著的
     app.root.update()
     app.theme.set("沉淪者的黑流樹海")
@@ -165,6 +175,7 @@ try:
     app.change_theme()
     assert app.squad_pick.get() == "天師府分隊" and app.star_pick.get()
     app.squad_select.pick("自動")
+    app.level_select.pick("自動")
     assert app.cfg["picks"]["歲的界園志異"]["squad"] == ""
     app.root.iconify()
     app.root.update()
@@ -200,6 +211,23 @@ try:
     fatfish.ask_ollama = real
     assert app.library[0]["notes"] == ["先選指揮分隊"] and fatfish.VIDEO_FILE.exists() and not app.receiver.waiting()
     assert "學會「界園攻略」" in app.video_state()["last"]
+    # 還沒整理的影片可以刪除：等待中的直接刪，正在學的先停下來
+    def busy(*x):
+        while not app.study_cancel.is_set():
+            time.sleep(.05)
+        raise fatfish.Finished("停止")
+    fatfish.ask_ollama = busy
+    for n in (1, 2):
+        got = app.receiver.handle("/open", {"url": "https://www.youtube.com/watch?v=abcdefg1234", "title": f"重複 {n}", "subs": [{"t": 1, "text": "界園分隊"}]})
+        app.receiver.handle("/close", got)
+        pump(lambda: False, 1.1)
+    assert pump(lambda: [x["now"] for x in app.video_state()["got"]] == [True, False], 20), app.video_state()
+    first, second = app.video_state()["got"]
+    app.receiver.handle("/drop", {"id": second["id"]})
+    assert [x["title"] for x in app.video_state()["got"]] == ["重複 1"] and len(app.receiver.waiting()) == 1
+    app.receiver.handle("/drop", {"id": first["id"]})
+    assert pump(lambda: not app.receiver.waiting() and not app.video_now, 20) and not app.video_state()["got"]
+    fatfish.ask_ollama = real
     app.library.clear()
     app.accept_videos.set(False)
     app.toggle_videos()

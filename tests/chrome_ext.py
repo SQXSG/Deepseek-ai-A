@@ -88,7 +88,7 @@ tls.load_cert_chain(tmp / "c.pem", tmp / "k.pem")
 site.socket = tls.wrap_socket(site.socket, server_side=True)
 threading.Thread(target=site.serve_forever, daemon=True).start()
 state = {"speech": False, "busy": "", "last": ""}
-box = receiver.Receiver(tmp / "got", lambda: state)
+box = receiver.Receiver(tmp / "got", lambda: {**state, "got": state.get("got", [])}, drop=lambda name: state.update(got=[x for x in state["got"] if x["id"] != name]))
 hosts = ("www.youtube.com", "www.bilibili.com", "api.bilibili.com", "aisubtitle.hdslb.com")
 
 
@@ -144,9 +144,25 @@ with sync_playwright() as p:
     item = queue()["queue"][0]
     assert item["url"] == YTU + "captions01" and item["title"] == "界園攻略" and len(item["info"]["subs"]) == 3, item
     pop.wait_for_timeout(1500)
-    assert pop.inner_text("#go") == "已在排隊" and len(queue()["queue"]) == 1 and not got()
+    assert "再加一次" in pop.inner_text("#go") and len(queue()["queue"]) == 1 and not got()
+    press(pop, "#go")  # 同一支可以再加一次，會標示重複，自己決定要不要刪
+    assert until(lambda: len(queue()["queue"]) == 2, 20)
+    pop.wait_for_timeout(1500)
+    assert [("重複" in x) for x in pop.locator("#queue li").all_inner_texts()] == [False, True], pop.inner_text("#queue")
     pop.screenshot(path=str(tmp / "popup-1.png"), full_page=True)
+    press(pop, "#queue li:nth-child(2) button")
+    assert until(lambda: len(queue()["queue"]) == 1, 10)
     box.start()
+    state["got"] = [{"id": "a", "title": "舊影片", "now": True}, {"id": "b", "title": "舊影片", "now": False}]
+    worker.evaluate("change((s) => { s.hold = '測試'; })")
+    pop.wait_for_timeout(1500)
+    rows = pop.locator("#queue li").all_inner_texts()
+    assert len(rows) == 3 and "整理中" in rows[0] and "重複" in rows[1] and "整理" in rows[1], rows
+    pop.screenshot(path=str(tmp / "popup-4.png"), full_page=True)
+    press(pop, "#queue li:nth-child(2) button")  # 已經交給大肥魚的也能刪
+    assert until(lambda: [x["id"] for x in state["got"]] == ["a"], 10)
+    state["got"] = []
+    worker.evaluate("change((s) => { s.hold = ''; })")
     windows = worker.evaluate("chrome.windows.getAll().then(w => w.length)")
     worker.evaluate("pump()")
     assert until(lambda: len(got()) == 1 and not queue()["queue"], 20)  # 有字幕就不開視窗，看完自動刪掉
@@ -156,7 +172,18 @@ with sync_playwright() as p:
 
     # 貼上多個網址：沒有字幕也沒有語音模型的會標示失敗，後面的照常繼續
     pop = popup()
-    pop.fill("#links", f"看這個 https://youtu.be/nocaption1?si=x\n{BILI}BV1test12345/?p=1&vd_source=1，{BILI}BV1test12345/?p=2\nhttps://example.com/ {BILI}BV1test12345")
+    worker.evaluate("change((s) => { s.hold = '測試'; })")
+    pop.fill("#links", f"{YTU}captions01 {YTU}captions01 {BILI}BV1test12345")
+    press(pop, "#paste")
+    assert until(lambda: len(queue()["queue"]) == 3, 10)
+    pop.wait_for_timeout(1500)
+    press(pop, "#clear")
+    pop.wait_for_timeout(500)
+    assert len(queue()["queue"]) == 3
+    press(pop, "#clear")  # 按兩次才全部刪除
+    assert until(lambda: not queue()["queue"], 10)
+    worker.evaluate("change((s) => { s.hold = ''; })")
+    pop.fill("#links", f"看這個 https://youtu.be/nocaption1?si=x\n{BILI}BV1test12345/?p=1&vd_source=1，{BILI}BV1test12345/?p=2\nhttps://example.com/")
     press(pop, "#paste")
     assert until(lambda: len(queue()["queue"]) == 3, 20)
     assert [x["url"] for x in queue()["queue"]] == [YTU + "nocaption1", BILI + "BV1test12345/", BILI + "BV1test12345/?p=2"], queue()

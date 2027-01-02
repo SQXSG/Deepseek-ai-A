@@ -28,7 +28,15 @@ STARS = {
     "歲的界園志異": {"name": "电弧", "show": "電弧", "class": "辅助", "job": "輔助", "squad": "特勤分队"},
     "沉淪者的黑流樹海": {"name": "机械师", "show": "機械師", "class": "重装", "job": "重裝", "squad": "特勤分队"},
 }
-AUTO = "自動"
+AUTO, MOST = "自動", "最高"
+# 每個主題目前開放到的最高難度；玩家還沒解鎖的，會改用已解鎖的最高難度
+LEVELS = {"傀影與猩紅孤鑽": 15, "水月與深藍之樹": 18, "探索者的銀凇止境": 15, "薩卡茲的無終奇語": 18, "歲的界園志異": 18, "沉淪者的黑流樹海": 16}
+
+
+def levels(theme):
+    return [AUTO, MOST, *(f"N{n}" for n in range(LEVELS[theme] + 1))]
+
+
 SHOW = {simple(x): x for names in SQUADS.values() for x in names} | {simple(x): x for x in COMBOS}
 
 
