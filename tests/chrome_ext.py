@@ -215,6 +215,7 @@ with sync_playwright() as p:
     assert pop.inner_text("#hold") == "繼續" and "關掉" in pop.inner_text("#state"), pop.inner_text("body")
     press(pop, "#hold")
     assert until(lambda: queue()["run"] and "播放" in worker.evaluate("step"), 30)
+    pop.wait_for_selector("#queue li.now button", state="attached")
     press(pop, "#queue li.now button")
     assert until(lambda: len(queue()["queue"]) == 1 and queue()["run"] and queue()["run"]["key"] == queue()["queue"][0]["key"], 20)
     box.stop()  # 看到一半大肥魚被關掉：留在排隊，打開後再繼續
