@@ -6,7 +6,6 @@ import sys
 import tarfile
 import threading
 import time
-import webbrowser
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -15,6 +14,7 @@ import addon
 import cache
 import checks
 import hotkeys
+import outside
 import picks
 import speech
 import update
@@ -484,7 +484,7 @@ class App(Panel):
                 return
             path = self.cfg["game_path"]
         try:
-            os.startfile(path)
+            outside.start(path)
             self.write(f"正在開啟 {Path(path).stem}。如果出現啟動器，請在裡面按開始遊戲")
         except OSError as e:
             self.write(f"無法啟動遊戲：{e}")
@@ -512,8 +512,9 @@ class App(Panel):
         import ctypes
         release_lock()
         args = None if getattr(sys, "frozen", False) else f'"{HERE / "fatfish.py"}"'
-        result = ctypes.windll.shell32.ShellExecuteW(
-            None, "runas", sys.executable, args, str(HERE), 1)
+        with outside.clean():
+            result = ctypes.windll.shell32.ShellExecuteW(
+                None, "runas", sys.executable, args, str(HERE), 1)
         if result > 32:
             self.close()
         else:
@@ -580,7 +581,7 @@ class App(Panel):
 
     def open_folder(self):
         DATA.mkdir(parents=True, exist_ok=True)
-        os.startfile(DATA)
+        outside.start(DATA)
 
     def toggle_clean(self):
         self.cfg["auto_clean"] = bool(self.auto_clean.get())
@@ -1003,10 +1004,10 @@ class App(Panel):
             self.write(f"擴充功能沒有放到桌面：{e}")
             return
         self.write(f"擴充功能在桌面的「{addon.NAME}」資料夾")
-        subprocess.Popen(f'explorer /select,"{path}"')
+        outside.run(f'explorer /select,"{path}"')
 
     def video_guide(self):
-        webbrowser.open(update.SITE + "#video")
+        outside.web(update.SITE + "#video")
 
     def keep_text(self):
         """離開輸入框時自動儲存；沒有改就不動。"""
@@ -1173,7 +1174,7 @@ class App(Panel):
                 "更新版本", f"目前版本是 {VERSION}。\n\n要前往網站檢查更新嗎？檢查完網頁會自動關閉。\n"
                 "有新版時會自動下載，關閉大肥魚並完成更新。", parent=self.root):
             return
-        webbrowser.open(update.site(VERSION))
+        outside.web(update.site(VERSION))
         self.finish("準備更新")
         self.updating = True
         self.update_button.config(state="disabled")
@@ -1205,7 +1206,7 @@ class App(Panel):
         """啟動安裝檔後關閉自己；安裝完成會自動重新打開。"""
         self.write("下載完成，正在關閉並更新…")
         try:
-            subprocess.Popen([str(path), "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/UPDATE=1"])
+            outside.run([str(path), "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/UPDATE=1"])
         except OSError as e:
             self.write(f"無法啟動安裝檔：{e}")
             self.update_button.config(state="normal")
@@ -1359,7 +1360,11 @@ def selftest(report):
         app = App()
         app.root.update()
         app.root.destroy()
-        result, code = f"ok {texts}", 0
+        before = outside.dll_directory()
+        with outside.clean():
+            during = outside.dll_directory()
+        assert not during and outside.dll_directory() == before, (before, during)
+        result, code = f"ok {texts} dll {before!r} -> {during!r}", 0
     except Exception:
         result = traceback.format_exc()
     Path(report).write_text(result, encoding="utf-8")

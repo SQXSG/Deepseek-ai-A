@@ -4,8 +4,9 @@ import os
 import shutil
 import subprocess
 import urllib.request
-import webbrowser
 from pathlib import Path
+
+import outside
 
 TAGS_URL = "http://127.0.0.1:11434/api/tags"
 SHORTCUT_NAMES = ["明日方舟", "arknights"]
@@ -40,7 +41,7 @@ def runner_missing(folder=None):
 
 
 def repair_ollama():
-    webbrowser.open("https://ollama.com/download/windows")
+    outside.web("https://ollama.com/download/windows")
     return "已打開 Ollama 下載頁。下載後直接安裝就好，不要先解除安裝，否則模型可能會被刪除"
 
 
@@ -92,13 +93,13 @@ def start_ollama():
     """啟動 Ollama；沒有安裝就打開下載頁。回傳提示文字。"""
     app = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs/Ollama/ollama app.exe"
     if app.exists():
-        os.startfile(app)
+        outside.start(app)
         return "正在啟動 Ollama"
     exe = shutil.which("ollama")
     if exe:
-        subprocess.Popen([exe, "serve"], creationflags=subprocess.CREATE_NO_WINDOW)
+        outside.run([exe, "serve"], creationflags=subprocess.CREATE_NO_WINDOW)
         return "正在啟動 Ollama"
-    webbrowser.open("https://ollama.com/download")
+    outside.web("https://ollama.com/download")
     return "還沒安裝 Ollama，已打開下載頁"
 
 
@@ -107,5 +108,5 @@ def pull_model(model):
         Path(os.environ.get("LOCALAPPDATA", "")) / "Programs/Ollama/ollama.exe")
     if not Path(exe).exists():
         return "找不到 Ollama，請先安裝"
-    subprocess.Popen([exe, "pull", model], creationflags=subprocess.CREATE_NEW_CONSOLE)
+    outside.run([exe, "pull", model], creationflags=subprocess.CREATE_NEW_CONSOLE)
     return "正在新視窗下載模型，完成後會亮綠燈"

@@ -191,9 +191,9 @@ try:
     app.place_addon()
     assert not place.exists()
     opened = []
-    popen, fatfish.subprocess.Popen = fatfish.subprocess.Popen, opened.append
+    popen, fatfish.outside.run = fatfish.outside.run, opened.append
     app.show_addon()
-    fatfish.subprocess.Popen = popen
+    fatfish.outside.run = popen
     assert (place / "manifest.json").exists() and "/select," in opened[0]
     shutil.rmtree(place)
     print("ADDON OK")

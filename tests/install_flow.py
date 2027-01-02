@@ -90,6 +90,17 @@ def pids():
     return {line.split('","')[1] for line in out.splitlines() if "Fatfish.exe" in line}
 
 
+# 別的程式還在用大肥魚的 DLL（例如由大肥魚打開的遊戲）：更新不能卡住
+inside = Path(os.environ["LOCALAPPDATA"]) / "Programs" / "Fatfish" / "_internal"
+dll = next(p for p in (inside / "msvcp140.dll", inside / "VCRUNTIME140.dll") if p.exists())
+holder = subprocess.Popen([sys.executable, "-c", f"import ctypes,time;ctypes.WinDLL({str(dll)!r});print('held',flush=True);time.sleep(600)"],
+                          stdout=subprocess.PIPE, text=True)
+assert holder.stdout.readline().strip() == "held"
+try:
+    dll.unlink()
+    fail("the DLL was not really in use")
+except PermissionError:
+    print("DLL IN USE", dll.name)
 # 手動更新，大肥魚還開著：詢問後關閉，再繼續安裝
 time.sleep(4)
 old = pids()
@@ -113,6 +124,12 @@ time.sleep(0.5)
 pyautogui.hotkey("alt", "i")
 if not wait(lambda: window("大肥魚控制台"), 180):
     fail("app did not reopen after manual update")
+moved = list((inside.parent / "_old").glob("*"))
+if not dll.exists() or not any(dll.name in p.name for p in moved) or holder.poll() is not None:
+    fail(f"file in use was not moved away: {moved}")
+print("LOCKED DLL OK", [p.name for p in moved])
+holder.kill()
+holder.wait()
 print("MANUAL UPDATE OK")
 
 # 從程式裡更新：不用按任何按鈕，會自己關閉、安裝、重新打開
@@ -121,6 +138,8 @@ old = pids()
 subprocess.run(["dist\\Fatfish-Setup.exe", "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/UPDATE=1"], check=True)
 if not wait(lambda: pids() and not pids() & old and window("大肥魚控制台"), 60):
     fail("app did not reopen after self update")
+if (inside.parent / "_old").exists():
+    fail("old files were not cleaned up")
 print("SELF UPDATE OK")
 subprocess.run(["taskkill", "/f", "/im", "Fatfish.exe"], check=True)
 print("INSTALL FLOW OK")

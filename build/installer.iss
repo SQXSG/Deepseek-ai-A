@@ -67,6 +67,12 @@ ConfirmUninstall=確定要移除%1嗎？
 WizardUninstalling=正在移除
 StatusUninstalling=正在移除%1…
 UninstalledAll=%1已移除。
+ErrorTitle=大肥魚
+AbortRetryIgnoreSelectAction=有檔案無法替換，請先關閉明日方舟和 Ollama，再按「再試一次」
+AbortRetryIgnoreRetry=再試一次(&T)
+AbortRetryIgnoreCancel=取消安裝
+FileAbortRetryIgnoreSkipNotRecommended=跳過這個檔案，大肥魚可能無法使用(&S)
+ErrorReplacingExistingFile=無法替換使用中的檔案：
 
 [Files]
 Source: "..\dist\Fatfish\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
@@ -77,6 +83,7 @@ Type: filesandordirs; Name: "{localappdata}\Fatfish\.venv"
 Type: filesandordirs; Name: "{app}\_internal"
 
 [UninstallDelete]
+Type: filesandordirs; Name: "{app}\_old"
 ; 只刪除大肥魚放在桌面的擴充功能檔案
 Type: files; Name: "{userdesktop}\大肥魚擴充功能\icon128.png"
 Type: files; Name: "{userdesktop}\大肥魚擴充功能\icon48.png"
@@ -169,6 +176,45 @@ begin
   Result := '';
   if not AskClose('大肥魚又被打開了。' + #13#10#13#10 + '要關閉它並繼續更新嗎？') then
     Result := '大肥魚還在執行，沒有更新。';
+end;
+
+{ 別的程式還在用的檔案不能刪除，但可以移開，這樣就能放進新的。移開的檔案下次安裝時再刪 }
+procedure MoveAway(Dir, Old: String; var Count: Integer);
+var
+  Find: TFindRec;
+  Name: String;
+begin
+  if not FindFirst(Dir + '\*', Find) then Exit;
+  try
+    repeat
+      if (Find.Name = '.') or (Find.Name = '..') then Continue;
+      Name := Dir + '\' + Find.Name;
+      if Find.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then
+        MoveAway(Name, Old, Count)
+      else if not DeleteFile(Name) then
+      begin
+        Count := Count + 1;
+        ForceDirectories(Old);
+        if RenameFile(Name, Old + '\' + GetDateTimeString('yyyymmddhhnnss', #0, #0) + '-' + IntToStr(Count) + '-' + Find.Name) then
+          Log('Moved file in use: ' + Name)
+        else
+          Log('Could not move: ' + Name);
+      end;
+    until not FindNext(Find);
+  finally
+    FindClose(Find);
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Count: Integer;
+begin
+  if CurStep <> ssInstall then Exit;
+  Count := 0;
+  DelTree(ExpandConstant('{app}\_old'), True, True, True);
+  if DirExists(ExpandConstant('{app}\_internal')) then
+    MoveAway(ExpandConstant('{app}\_internal'), ExpandConstant('{app}\_old'), Count);
 end;
 
 function InitializeUninstall: Boolean;
