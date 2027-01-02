@@ -147,6 +147,8 @@ try:
     app.theme.set("水月與深藍之樹")
     app.change_theme()
     assert not app.star_switch.winfo_manager() and app.squad_pick.get() == "自動" and "心勝於物分隊" in app.squad_select.options
+    app.root.deiconify()  # 使用者要點選單，控制台一定是開著的
+    app.root.update()
     app.theme.set("沉淪者的黑流樹海")
     app.change_theme()
     app.root.update()
@@ -164,6 +166,8 @@ try:
     assert app.squad_pick.get() == "天師府分隊" and app.star_pick.get()
     app.squad_select.pick("自動")
     assert app.cfg["picks"]["歲的界園志異"]["squad"] == ""
+    app.root.iconify()
+    app.root.update()
     print("PICKS OK")
     # 影片學習：選用，勾選後才接收；收到字幕後整理成心得
     assert app.receiver.server is None and not app.cfg["videos"]
