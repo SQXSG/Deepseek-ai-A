@@ -151,6 +151,11 @@ try:
     app.change_theme()
     app.root.update()
     assert app.star_dialog.winfo_exists() and app.star_switch.text == "優先機械師"
+    end = time.time() + 1
+    while time.time() < end:  # 等視窗真的移到位
+        app.root.update()
+        time.sleep(.01)
+    print("DIALOG", app.root.geometry(), app.star_dialog.geometry(), app.root.winfo_rootx(), app.star_dialog.winfo_rootx(), app.root.winfo_rooty(), app.star_dialog.winfo_rooty())
     assert app.root.winfo_rootx() <= app.star_dialog.winfo_rootx() < app.root.winfo_rootx() + app.root.winfo_width()
     app.star_dialog.winfo_children()[-1].winfo_children()[0].invoke()  # 不用
     assert app.cfg["picks"]["沉淪者的黑流樹海"]["star"] is False and not app.star_pick.get()
@@ -366,7 +371,7 @@ try:
     print("E2E OK")
     code = 0
 except Exception as e:
-    print("::error::E2E failed:", type(e).__name__, plain(e))
+    print("::error::E2E failed:", type(e).__name__, "line", e.__traceback__.tb_lineno, plain(e))
     print("log:", plain(app.logbox.get("1.0", "end")))
     print("thoughts:", plain(sorted(thoughts)))
     if asked:
