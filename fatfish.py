@@ -14,7 +14,7 @@ import cache
 import checks
 import hotkeys
 import update
-from brain import KEYS, MODES, THEMES, Agent, Finished, Formulas, Handback, Load, Plays, UserBusy, ask_ollama
+from brain import AIMS, KEYS, MODES, THEMES, Agent, Finished, Formulas, Handback, Load, Plays, UserBusy, ask_ollama
 from eyes import Eyes
 from hotkeys import HOTKEYS
 from panel import COLORS, Panel, Tile  # noqa: F401
@@ -683,7 +683,9 @@ class App(Panel):
 
     def show_learned(self):
         steps, battles = self.formulas.count(self.cfg["theme"])
-        self.learned.config(text=f"這個主題已學會 {steps} 個步驟、{battles} 場戰鬥，"
+        aims = self.formulas.aims(self.cfg["theme"])
+        parts = "、".join(f"{name} {aims[key]}" for key, name in AIMS.items() if aims[key])
+        self.learned.config(text=f"已學會 {steps} 步、{battles} 場戰鬥{f'（{parts}）' if parts else ''}，"
                                  f"這個模式試過 {self.plays.of(self.cfg['theme'], self.cfg['mode'])['runs']} 輪")
 
     def idle_text(self, note=""):

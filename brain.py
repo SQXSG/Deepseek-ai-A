@@ -38,6 +38,16 @@ GOALS = {
     "money": ("刷源石錠存款。難度選 0，走最短路線到第一層的「诡意行商」商店，"
               "把源石錠全部投資存入，不買東西也不提款，存完就放棄探索並重新開始。"),
 }
+AIMS = {"money": "刷錢", "clear": "通關", "?": "未分類"}  # 一般學習時，每輪示範各屬於哪個目標
+AIM_SYSTEM = """玩家剛玩完一輪《明日方舟》集成戰略，請判斷這輪的目標。
+- money：刷錢。打完前面一點點就主動放棄探索，馬上再開下一輪
+- clear：通關。想一路打到最後，打不下去才放棄
+run 是這輪的經過。reason 用繁體中文，20 字以內。"""
+AIM_SCHEMA = {
+    "type": "object",
+    "properties": {"reason": {"type": "string", "maxLength": 50}, "aim": {"type": "string", "enum": ["money", "clear"]}},
+    "required": ["reason", "aim"],
+}
 BATTLE_WORD = "可放置角色"  # 戰鬥畫面右下角的「剩余可放置角色」
 # 展示幹員時的英文職業名，以及「點擊繼續」類的提示
 CLASS_WORDS = {"VANGUARD", "GUARD", "DEFENDER", "SNIPER", "CASTER", "MEDIC", "SUPPORTER", "SPECIALIST"}
@@ -579,6 +589,11 @@ class Formulas:
                 if "text" in step["do"]:
                     step["do"]["text"] = simple(step["do"]["text"])
             self.soften(theme)
+            for step in theme["steps"]:  # 1.8.1 以前沒有分目標：只有存款和放棄探索能確定是刷錢
+                if step["mode"] == "watch" and "aim" not in step:
+                    text = step["do"].get("text", "")
+                    step["aim"] = "money" if "quit" in step["do"] or "投资" in text or any(
+                        w in text for w in GIVE_UP_WORDS) else "?"
 
     @staticmethod
     def soften(theme):
@@ -599,8 +614,9 @@ class Formulas:
     def of(self, theme):
         return self.data.setdefault(theme, {"steps": [], "battles": []})
 
-    def find(self, theme, mode, sig, last, skip):
-        best, best_score = None, 0.72
+    def find(self, theme, mode, sig, last, skip, strict=False):
+        """找這個畫面的公式。示範只用同一個目標的；沒有時才用未分類的舊資料。"""
+        best, best_score, aim = None, (False, 0.0), "money" if mode == "money" else "clear"
         for step in self.of(theme)["steps"]:
             if id(step) in skip or step["mode"] not in (mode, "watch"):
                 continue
@@ -612,21 +628,25 @@ class Formulas:
             score = similar(sig, step["sig"])
             if score < 0.72:
                 continue
-            score += 0.15 * (step["last"] == last) + 0.05 * (step["mode"] == mode)
+            known = step["mode"] == mode or step.get("aim") == aim
+            if not known and (strict or step.get("aim", "?") != "?"):
+                continue  # 另一個目標的玩法，不混用
+            score = known, score + 0.15 * (step["last"] == last) + 0.05 * (step["mode"] == mode)
             if score > best_score:
                 best, best_score = step, score
         return best
 
-    def learn(self, theme, mode, sig, last, do):
+    def learn(self, theme, mode, sig, last, do, aim=None):
         if len(sig) < 2:  # 文字太少，無法可靠辨認
             return
         steps = self.of(theme)["steps"]
         for step in steps:
-            if (step["do"] == do and step["mode"] == mode and step["last"] == last
+            if (step["do"] == do and step["mode"] == mode and step["last"] == last and step.get("aim") == aim
                     and similar(sig, step["sig"]) >= 0.85):
                 step["ok"] += 1
                 return
-        steps.append({"mode": mode, "sig": sig, "last": last, "do": do, "ok": 1, "bad": 0})
+        steps.append({"mode": mode, "sig": sig, "last": last, "do": do, "ok": 1, "bad": 0,
+                      **({"aim": aim} if aim else {})})
         if len(steps) > 400:
             steps.remove(min(steps[:-50], key=lambda s: s["ok"] - s["bad"]))
 
@@ -706,11 +726,11 @@ class Formulas:
             record["worked"] += bool(worked)
         return record
 
-    def battle(self, theme, thumb):
-        for b in reversed(self.of(theme)["battles"]):
-            if same_battle(b["map"], thumb) and not b.get("lost"):  # 扣過血的打法不重播
-                return b
-        return None
+    def battle(self, theme, thumb, aim=None):
+        """同一張地圖的打法：先用同一個目標的，沒有時其他目標的也能參考。"""
+        found = [b for b in reversed(self.of(theme)["battles"])
+                 if same_battle(b["map"], thumb) and not b.get("lost")]  # 扣過血的打法不重播
+        return next((b for b in found if b.get("aim") == aim), found[0] if found else None)
 
     def tiles(self, theme, thumb):
         """同一張地圖上，玩家曾成功部署的位置與方向。"""
@@ -729,12 +749,20 @@ class Formulas:
                     out.append({"to": e["to"], "aim": aim})
         return out[:16]
 
-    def add_battle(self, theme, thumb, events, speed="", lost=0):
+    def add_battle(self, theme, thumb, events, speed="", lost=0, aim="?"):
         battles = self.of(theme)["battles"]
         if lost and self.battle(theme, thumb):
             return  # 已經有更好的打法
-        battles[:] = [b for b in battles if not same_battle(b["map"], thumb)][-59:]
-        battles.append({"map": thumb, "events": events, "speed": speed, "lost": lost})
+        battles[:] = [b for b in battles if b.get("aim", "?") != aim or not same_battle(b["map"], thumb)][-59:]
+        battles.append({"map": thumb, "events": events, "speed": speed, "lost": lost, "aim": aim})
+
+    def aims(self, theme):
+        """示範的步驟各有幾個屬於刷錢、通關、未分類。"""
+        out = dict.fromkeys(AIMS, 0)
+        for step in self.of(theme)["steps"]:
+            if step["mode"] == "watch":
+                out[step.get("aim", "?")] += 1
+        return out
 
     def count(self, theme):
         d = self.of(theme)
@@ -894,6 +922,7 @@ class Agent:
         self.route, self.nodes, self.began = [], 0, time.time()
         self.deposits = self.deposit_misses = self.refreshes = 0
         self.got_star, self.squad, self.tried = False, "", set()
+        self.fights = 0
 
     # 共用
     def vote(self, good):
@@ -1360,13 +1389,23 @@ class Agent:
     def deposit_done(self):
         return self.deposit_misses >= 2
 
+    @property
+    def quick(self):
+        """玩家示範過的刷錢方式是「打完第幾場就退出」時，回傳場數；否則 0，照舊去商店存款。"""
+        plan = self.formulas.of(self.theme).get("money")
+        return plan["battles"] if self.mode == "money" and plan and not plan["invest"] else 0
+
+    @property
+    def leaving(self):
+        """刷錢這一輪已經達成，可以放棄探索。其他模式永遠不行。"""
+        return self.mode == "money" and (self.deposit_done or bool(self.quick and self.fights >= self.quick))
+
     def blocked(self, text):
         text = simple(text)
         if text in MENU_WORDS or any(w in text for w in BLOCK_WORDS):
             return True
-        # 只有刷錢模式存完款之後，才可以放棄探索
-        return (any(w in text for w in GIVE_UP_WORDS)
-                and not (self.mode == "money" and self.deposit_done))
+        # 只有刷錢模式達成之後，才可以放棄探索
+        return any(w in text for w in GIVE_UP_WORDS) and not self.leaving
 
     def clickable(self, items):
         out = [it for it in items if not self.blocked(it["text"])
@@ -1380,7 +1419,7 @@ class Agent:
     def icon_choices(self, items):
         """可以嘗試的圖示按鈕，去掉已經試過沒用的。"""
         if any(w in simple(i["text"]) for i in items for w in GIVE_UP_WORDS) and \
-                (has(items, "确定") or has(items, "确认")) and not (self.mode == "money" and self.deposit_done):
+                (has(items, "确定") or has(items, "确认")) and not self.leaving:
             return []  # 可能是放棄探索的確認視窗
         width, height = self.image.size
         out, ticks = [], self.find_ticks(self.image)
@@ -1478,11 +1517,69 @@ class Agent:
         self.stuck = self.rescues = self.asked_here = 0
         self.feedback, self.last = "", ""
 
+    # 示範屬於哪個目標
+    @property
+    def aim(self):
+        return "money" if self.mode == "money" else "clear"
+
+    @staticmethod
+    def new_demo():
+        return {"steps": [], "battles": [], "quit": False, "invest": False, "did": []}
+
+    def end_demo(self, over=True):
+        """一輪示範結束：自己判斷目標，再分開存。over 是 False 代表玩到一半就停止。"""
+        run = self.demo
+        if over and not (run["battles"] or run["quit"]):
+            return  # 還沒真的開始
+        self.demo = self.new_demo()
+        if not (run["steps"] or run["battles"]):
+            return
+        fights = len(run["battles"])
+        if run["invest"] and (run["quit"] or not over):
+            self.keep_demo(run, "money", "存款後就退出")
+        elif not over:
+            self.keep_demo(run, "clear" if fights >= 2 else "?", "這輪沒有玩完")
+        elif not run["quit"]:
+            self.keep_demo(run, "clear", "一路打到結束")
+        elif fights == 1:
+            self.keep_demo(run, "money", "打完第一關就退出")
+        elif not fights:
+            self.keep_demo(run, "?", "還沒戰鬥就退出")
+        else:  # 打了幾場才退出，看不出來：在背景請 DeepSeek 判斷，不耽誤看下一輪
+            worker = threading.Thread(target=self.judge_demo, args=(run,), daemon=True)
+            self.sorting.append(worker)
+            worker.start()
+
+    def judge_demo(self, run):
+        def live(text):
+            pass
+        live.limit = 60
+        try:
+            reply = self.ask(self.cfg["model"], AIM_SYSTEM, json.dumps({"run": {
+                "戰鬥場數": len(run["battles"]), "結束方式": "玩家主動放棄探索", "存款": "有" if run["invest"] else "沒有",
+                "操作": run["did"][:12] + run["did"][-12:] if len(run["did"]) > 24 else run["did"]}}, ensure_ascii=False),
+                AIM_SCHEMA, live)
+            aim = reply["aim"] if reply["aim"] in ("money", "clear") else "?"
+            self.keep_demo(run, aim, str(reply.get("reason", ""))[:40])
+        except Exception:  # 模型沒開或玩家停止：先放著，不要猜
+            self.keep_demo(run, "?", "沒有判斷結果")
+
+    def keep_demo(self, run, aim, why):
+        for sig, last, do in run["steps"]:
+            self.formulas.learn(self.theme, "watch", sig, last, do, aim)
+        for thumb, events, speed in run["battles"]:
+            if events:
+                self.formulas.add_battle(self.theme, thumb, events, speed, aim=aim)
+        if aim == "money" and run["quit"] and run["battles"]:
+            self.formulas.of(self.theme)["money"] = {"battles": len(run["battles"]), "invest": run["invest"]}
+        self.say(f"這輪示範歸類為「{AIMS[aim]}」：{why}（{len(run['steps'])} 個步驟、{len(run['battles'])} 場戰鬥）")
+
     # 一般學習：只看，不操作
     def watch(self, tap=None, items=(), until=lambda: False):
         own, items, last, waiting = tap is None, list(items), "", []
         if own:
             tap = self.new_tap(self.win)
+            self.demo, self.sorting = self.new_demo(), []
             self.think("你先玩，我在旁邊看")
         try:
             while not until():
@@ -1512,11 +1609,17 @@ class Agent:
                     self.watch_battle(tap, after)
                     items, last = [], "戰鬥"
                     continue
+                if own and self.at_home(after):
+                    self.end_demo()
+                    last = last if self.demo["steps"] else ""
                 items = after
                 self.stop.wait(0.4)
         finally:
             if own:
                 tap.close()
+                self.end_demo(over=False)
+                for worker in self.sorting:
+                    worker.join(3)
 
     def learn_shots(self, events, after, last):
         """用每次按下瞬間的截圖學習，玩家操作再快也不會漏掉中間的步驟。"""
@@ -1552,11 +1655,24 @@ class Agent:
             name = f"點擊「{hit['text']}」" if hit else "點擊圖示"
         if any(w in simple(last) for w in GIVE_UP_WORDS):
             do["quit"] = 1  # 放棄探索後的確認，只有刷錢存完款才會重播
-        self.formulas.learn(self.theme, "watch", signature(items), last, do)
+        if self.mode == "watch":  # 等這一輪結束、知道目標後再存
+            if len(signature(items)) >= 2:
+                self.demo["steps"].append((signature(items), last, do))
+            self.demo["did"].append(name)
+            # 在寫著「放棄探索」的畫面按了它、確定或沒有字的 ✓，都算主動退出
+            asked = any(has(items, w) for w in GIVE_UP_WORDS[:2])
+            sure = "text" not in do or any(w in do["text"] for w in GIVE_UP_WORDS[:2] + ["确定", "确认"])
+            self.demo["quit"] = self.demo["quit"] or "quit" in do or ("key" not in do and asked and sure)
+            self.demo["invest"] = self.demo["invest"] or "确认投资" in do.get("text", "")
+        else:
+            self.formulas.learn(self.theme, "watch", signature(items), last, do, self.aim)
         if "text" in do:
             self.formulas.touch(self.theme, do["text"], True)
         self.note(items, name, "玩家示範", "已學會")
         self.think(f"學到了：在這個畫面{name}")
+        if self.mode == "watch" and self.at_home(after):
+            self.end_demo()
+            return ""
         return name
 
     def watch_battle(self, tap, items):
@@ -1580,8 +1696,13 @@ class Agent:
             if e.get("key") in ("ESC", "V"):
                 break  # 開啟選單後的操作不重播
             out.append({**e, "t": round(e["t"] - start, 3)})
+        if self.mode == "watch":
+            self.demo["battles"].append((thumb, out, speed))
+            self.demo["quit"] = False  # 又開始戰鬥，代表剛才沒有真的退出
+            self.demo["did"].append("打了一場戰鬥")
+        elif out:
+            self.formulas.add_battle(self.theme, thumb, out, speed, aim=self.aim)
         if out:
-            self.formulas.add_battle(self.theme, thumb, out, speed)
             self.note(items, "記住一場戰鬥", "玩家示範", f"{len(out)} 個動作")
             self.think(f"記住這場戰鬥了，共 {len(out)} 個動作")
 
@@ -1598,6 +1719,7 @@ class Agent:
                     self.wait_battle_end(time.time())
                 items, self.stuck, self.used, self.last = self.look(), 0, set(), "戰鬥"
                 self.progress()
+                self.fights += 1
                 self.expect_battle = False
                 self.units = []
                 self.scouted, self.prepared = None, False  # 下一場重新看地圖、選技能
@@ -1692,13 +1814,17 @@ class Agent:
     def next_step(self, items):
         """依序使用：刷錢公式 → 嘗試不同選擇 → 學過的公式 → DeepSeek。"""
         if self.mode == "money":
+            if self.leaving and not self.deposit_done:  # 打完就退出：先照玩家示範的方式離開
+                step = self.formula_step(items, strict=True)
+                if step:
+                    return step
             rule = self.money_rule(items)
             if rule and not self.is_dead(rule[1]):
                 did, do, target = rule
                 self.think(f"公式：{did}")
                 self.perform(do, target)
                 return None, did, "刷錢公式", "", do
-        step = self.nav_rule(items)
+        step = None if self.leaving else self.nav_rule(items)
         if step:
             return step
         reveal = self.reveal_rule(items)
@@ -1709,7 +1835,7 @@ class Agent:
         step = self.voucher_step(items)
         if step:
             return step
-        rule = self.choice_rule(items)
+        rule = None if self.leaving else self.choice_rule(items)
         if rule and self.formulas.vote_score(self.theme, self.sig, rule[1]) <= -2:
             rule = None  # 多次不認同內建的選擇，改由 DeepSeek 判斷
         if rule:
@@ -1724,13 +1850,20 @@ class Agent:
             self.think(why)
             self.perform(do, target)
             return None, "點擊 ✓", why, "", do
+        step = self.formula_step(items)
+        if step:
+            return step
+        return self.ask_step(items)
+
+    def formula_step(self, items, strict=False):
+        """照學過的公式做。strict 只用確定屬於目前目標的示範。"""
         sig = signature(items)
         # 嘗試新玩法的那幾輪，幹員和技能不照舊公式，交給 DeepSeek 想
         fresh = self.plays.exploring(self.theme, self.mode) and self.kind(items) in ("招募", "技能")
         while True:
-            step = self.formulas.find(self.theme, self.mode, sig, self.last, self.used)
+            step = self.formulas.find(self.theme, self.mode, sig, self.last, self.used, strict)
             if not step:
-                break
+                return None
             do, target = step["do"], None
             if self.is_dead(do):
                 self.used.add(id(step))
@@ -1741,10 +1874,13 @@ class Agent:
             if "pos" in do and self.on_map(items) and do["pos"][1] > 0.88:
                 self.used.add(id(step))  # 舊版學到的「點編隊」不再使用
                 continue
+            if any(w in do.get("text", "") for w in GIVE_UP_WORDS) and not self.leaving:
+                self.used.add(id(step))
+                continue
             if self.formulas.vote_score(self.theme, sig, do) < 0:
                 self.used.add(id(step))  # 玩家不太認同：不照公式，交給 DeepSeek 重新想
                 continue
-            if do.get("quit") and not (self.mode == "money" and self.deposit_done):
+            if do.get("quit") and not self.leaving:
                 self.used.add(id(step))
                 continue
             if fresh and self.is_option(do.get("text", "")):
@@ -1766,17 +1902,16 @@ class Agent:
             self.think(f"公式：這個畫面我學過，{name}")
             self.perform(do, target)
             return step, name, "學過的公式", "", do
-        return self.ask_step(items)
 
     def money_rule(self, items):
         """刷錢固定流程：投資到不能再存 → 放棄探索 → 重新開始。"""
         if has(items, FULL_WORD):
             raise Finished("存款已達上限，不用再刷了")
-        if self.deposit_done:
+        if self.leaving:
             for it in items:
                 if any(w in simple(it["text"]) for w in GIVE_UP_WORDS):
                     return f"點擊「{it['text']}」", {"text": simple(it["text"])}, it
-            if self.stuck < 2 and (has(items, "诡意行商") or has(items, "确认投资")):
+            if self.stuck < 2 and (has(items, "诡意行商") or has(items, "确认投资") or self.on_map(items)):
                 return "按 ESC", {"key": "ESC"}, None
             return None
         if has(items, "开始探索") or has(items, "继续探索"):
@@ -1855,7 +1990,8 @@ class Agent:
                 if helper:
                     return press("這裡沒有電弧，從助戰找", helper, {"text": "选择助战"})
         if not self.plays.exploring(self.theme, self.mode):
-            shown = {s["do"].get("text") for s in self.formulas.of(self.theme)["steps"] if s["mode"] == "watch"}
+            shown = {s["do"].get("text") for s in self.formulas.of(self.theme)["steps"]
+                     if s["mode"] == "watch" and s.get("aim", "?") in (self.aim, "?")}
             mine = next((c for c in cards if simple(c["text"]) in shown), None)
             if mine:
                 return take(mine, "這是你示範過的選擇")
@@ -1961,6 +2097,8 @@ class Agent:
         if len({t for t in seen if t in NODES}) >= 2 and nodes and not self.picked_node:
             if self.mode == "money" and "诡意行商" in nodes:
                 return go("目標是商店", "诡意行商", "路線", "诡意行商")
+            if self.quick and "作战" in nodes:
+                return go("打完這場就退出", "作战", "路線", "作战")
             if self.mode == "hard":
                 nodes = [n for n in nodes if n != "紧急作战"] or nodes
             option = self.plays.pick(self.theme, self.mode, "路線", nodes)
@@ -2001,13 +2139,14 @@ class Agent:
 
     def check_run_end(self, items):
         """回到主題首頁代表一輪結束：記下成績，並定期統整成方法。"""
-        if not self.at_home(items) or not (self.route or self.deposits or self.deposit_misses):
+        if not self.at_home(items) or not (self.route or self.deposits or self.deposit_misses or self.fights):
             return
         self.runs += 1
         if self.mode == "money":
             minutes = max((time.time() - self.began) / 60, 1)
-            score = round(self.deposits * 10 / minutes, 1)
-            self.say(f"完成第 {self.runs} 輪：存入約 {self.deposits} 次，每 10 分鐘約 {score}")
+            score = round((1 if self.quick else self.deposits) * 10 / minutes, 1)
+            self.say(f"完成第 {self.runs} 輪：" + (f"花了 {minutes:.1f} 分鐘，每 10 分鐘約 {score} 輪" if self.quick else
+                                              f"存入約 {self.deposits} 次，每 10 分鐘約 {score}"))
         else:
             score = self.nodes
             self.say(f"完成第 {self.runs} 輪：走過 {score} 個節點")
@@ -2021,7 +2160,7 @@ class Agent:
         """請 DeepSeek 把比較結果整理成一套方法，下一輪開始使用。"""
         d = self.plays.of(self.theme, self.mode)
         self.think("比較這幾輪的成績，整理成一套方法…")
-        meaning = "每 10 分鐘存入的源石錠" if self.mode == "money" else "走過的節點數"
+        meaning = ("每 10 分鐘完成的輪數" if self.quick else "每 10 分鐘存入的源石錠") if self.mode == "money" else "走過的節點數"
         system = ("你是《明日方舟》集成戰略教練。根據每輪的選擇與成績，整理出目前最好的方法："
                   "分隊、招募、技能、路線各選什麼、為什麼。只根據資料，試過一次的只能說「還要再試」，"
                   "不可編造。用繁體中文，200 字以內。")
@@ -2069,8 +2208,10 @@ class Agent:
             choices = ticks + choices[:16] + ([i for i in icons if i not in ticks] if more else [])
         word, level = THEMES[self.theme]
         goal = GOALS[self.mode]
-        if self.mode == "money" and self.deposit_done:
-            goal += "目前已經存完，請離開商店並放棄探索。"
+        if self.quick:
+            goal = f"刷錢。難度選 0，打完第 {self.quick} 場戰鬥就直接退出並放棄探索，馬上開下一輪。"
+        if self.leaving:
+            goal += "目前已經達成，請離開並放棄探索，不要再往前走。"
         if sorted_kinds:
             chosen = {id(c) for c in choices}
             rest = [i for i in items if id(i) not in chosen]
@@ -2180,7 +2321,7 @@ class Agent:
 
     def fight(self, items):
         thumb, speed = self.thumb(self.image), speed_label(items, self.image.size)
-        recipe = self.formulas.battle(self.theme, thumb)
+        recipe = self.formulas.battle(self.theme, thumb, self.aim)
         if recipe:
             return self.replay(items, recipe, speed)
         if self.cfg.get("battle_self", True):
@@ -2518,7 +2659,7 @@ class Agent:
                 still = 0
         lost = max(0, full - life) if full is not None and life is not None else 0
         if deployed:
-            self.formulas.add_battle(self.theme, thumb, events, "", lost or int(self.battle_score < 0))
+            self.formulas.add_battle(self.theme, thumb, events, "", lost or int(self.battle_score < 0), aim=self.aim)
             self.say(f"這場部署了 {len(deployed)} 位，扣 {lost} 點生命" +
                      ("，下次試別的打法" if lost or self.battle_score < 0 else "，記成公式"))
 

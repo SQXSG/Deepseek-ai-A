@@ -167,6 +167,117 @@ assert agent(w, [("handback", "x")], formulas=f).run() == "x"
 assert w.did == [("drag", (.8, .9), (.5, .5)), "开始探索"], w.did
 
 
+# 一般學習：刷錢和通關的示範要分開
+TH = "歲的界園志異"
+home = [it("開始探索", 10, 10), it("主題首頁", 500, 500)]
+level = [it("難度零", 10, 10), it("難度最高", 900, 900), it("選擇難度", 500, 20)]
+ground = [it("剩余可放置角色8"), it("10")]
+field = [it("目標生命值", 10, 10), it("離開關卡", 900, 900), it("探索地圖", 500, 500)]
+sure = [it("放棄探索", 900, 900), it("保存離開", 10, 10)]
+yes = [it("確定", 900, 900), it("要結束這次探索嗎", 10, 10)]
+ending = [it("探索結束", 900, 900), it("本次成果", 10, 10)]
+lo, hi = [click(0.0100, 0.0100)], [click(0.9000, 0.9000)]
+
+
+def demo(f, *runs, replies=()):
+    """runs 是 (選哪個難度, 打幾場, 怎麼結束)。"""
+    frames, script = [], {}
+
+    def add(frame, event=None):
+        frames.append(frame)
+        if event:
+            script[len(frames) + 1] = event  # 看完這一張之後點的
+    for pick, fights, end in runs:
+        add(home, lo)
+        add(level, pick)
+        for _ in range(fights):
+            frames.extend([ground] * 2 + [field] * 4)
+        if end == "quit":
+            for page in (field, sure, yes):
+                add(page, hi)
+        elif end == "over":
+            add(ending, hi)
+        if end != "stop":
+            frames.extend([home] * 2)
+    w = WatchWin(None, None, 0)
+    w.screens_list, w.stop = frames, threading.Event()
+    FakeTap.script = script
+    a = agent(w, [], mode="watch", formulas=f, stop=w.stop, tap=FakeTap)
+    a.told, a.said = [], []
+    a.say = a.said.append
+    left = list(replies)
+    a.ask = lambda m, s, u, c, live=None: a.told.append(b.json.loads(u)) or left.pop(0)
+    a.run()
+    return a
+
+
+def picked(f, aim):
+    return {s["do"].get("text") for s in f.of(TH)["steps"] if s.get("aim") == aim}
+
+
+f = b.Formulas()
+a = demo(f, (lo, 1, "quit"), (hi, 3, "over"))
+assert "难度零" in picked(f, "money") and "难度最高" not in picked(f, "money"), (a.said, f.of(TH)["steps"])
+assert "难度最高" in picked(f, "clear") and "难度零" not in picked(f, "clear"), a.said
+assert f.of(TH)["money"] == {"battles": 1, "invest": False} and not a.told  # 這兩種不必問 DeepSeek
+sig = b.signature(level)
+assert f.find(TH, "money", sig, "", set())["do"] == {"text": "难度零"}
+assert f.find(TH, "hard", sig, "", set())["do"] == f.find(TH, "auto", sig, "", set())["do"] == {"text": "难度最高"}
+g = b.Formulas()
+demo(g, (hi, 3, "over"))
+assert g.find(TH, "money", sig, "", set()) is None  # 只示範過通關時，刷錢不會借用
+# 打了幾場才退出：請 DeepSeek 判斷；沒有回答就放在未分類
+g = b.Formulas()
+a = demo(g, (lo, 2, "quit"), replies=[{"reason": "很快就退出", "aim": "money"}])
+assert a.told[0]["run"]["戰鬥場數"] == 2 and "难度零" in picked(g, "money") and g.of(TH)["money"]["battles"] == 2, a.said
+g = b.Formulas()
+demo(g, (lo, 2, "quit"))
+assert "难度零" in picked(g, "?") and "money" not in g.of(TH)
+g = b.Formulas()
+demo(g, (hi, 2, "stop"))  # 玩到一半就停止
+assert "难度最高" in picked(g, "clear")
+# 舊版學的：存款與放棄探索算刷錢，其餘未分類；有分類過的就不用舊的
+old = b.Formulas({TH: {"battles": [], "steps": [
+    {"mode": "watch", "sig": sig, "last": "", "do": {"text": "難度最高"}, "ok": 9, "bad": 0},
+    {"mode": "watch", "sig": ["甲", "乙"], "last": "", "do": {"text": "確認投資"}, "ok": 1, "bad": 0}]}})
+assert old.aims(TH) == {"money": 1, "clear": 0, "?": 1}
+assert old.find(TH, "money", sig, "", set())["do"]["text"] == "难度最高"
+old.learn(TH, "watch", sig, "", {"text": "难度零"}, "money")
+assert old.find(TH, "money", sig, "", set())["do"]["text"] == "难度零"
+# 刷錢模式照示範：打完第一關就退出，回到首頁開下一輪；自主學習不會跟著退出
+road = {("home", "開始探索"): "level", ("level", "難度零"): "fight", ("field", "離開關卡"): "sure",
+        ("sure", "放棄探索"): "yes", ("yes", "確定"): "home"}
+
+
+class Loop(Win):
+    rounds = 0
+
+    def act(self, what):
+        super().act(what)
+        if self.now == "home":
+            self.rounds += 1
+            if self.rounds == 2:
+                self.now = "end"
+
+    def capture(self):
+        now = self.now
+        if now == "fight":
+            self.seen = getattr(self, "seen", 0) + 1
+            if self.seen % 6 == 0:
+                self.now = "field"
+        return super().capture()
+
+
+pages = {"home": home, "level": level, "fight": ground, "field": field, "sure": sure, "yes": yes, "end": [it("充值")]}
+w = Loop(pages, lambda n, d: road.get((n, d), n), "home")
+a = agent(w, [], mode="money", formulas=f)
+a.fight = lambda items: [w.capture() for _ in range(6) if w.now == "fight"]
+assert "充值" in a.run() and not a.asked, (w.did, a.log[-3:])
+assert w.did == ["開始探索", "難度零", "離開關卡", "放棄探索", "確定"] * 2 and a.runs >= 1, w.did
+a = agent(Win(pages, None, "field"), [], mode="auto", formulas=f)
+a.fights = 5
+assert not a.leaving and a.blocked("放棄探索") and not a.quick
+
 # 刷錢：投資到沒有變化 → ESC → 放棄探索 → 計一輪；不會提款，存完前不會放棄
 class Money:
     ingots = 3
