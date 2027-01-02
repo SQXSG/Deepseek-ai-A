@@ -3,6 +3,7 @@ import io
 import tkinter as tk
 
 import hotkeys
+import picks
 from brain import MODES, THEMES
 from version import VERSION
 
@@ -152,9 +153,9 @@ class Tile(tk.Canvas):
 class Select(Tile):
     """下拉選單。"""
 
-    def __init__(self, parent, skin, var, options, command, width):
+    def __init__(self, parent, skin, var, options, command, width, size=15):
         self.var, self.options, self.chosen = var, list(options), command
-        super().__init__(parent, skin, var.get(), self.open, width, 44, align="left")
+        super().__init__(parent, skin, var.get(), self.open, width, 44, align="left", size=size)
         self.trace = var.trace_add("write", lambda *_: self.config(text=var.get()))
 
     def extra(self, ink):
@@ -227,6 +228,7 @@ class Panel:
         text, yes = tk.StringVar, tk.BooleanVar
         self.theme, self.mode, self.idle_mode, self.limit, self.memory, self.fps = (text() for _ in range(6))
         self.hotkey, self.like, self.dislike = (text() for _ in range(3))
+        self.squad_pick, self.combo_pick, self.star_pick = text(), text(), yes()
         self.auto_clean, self.see, self.pause_think, self.fast, self.battle_self = (yes() for _ in range(5))
         self.accept_videos = tk.BooleanVar(value=self.cfg["videos"])
         self.listening, self.listen_down, self.tab = None, set(), "start"
@@ -370,7 +372,17 @@ class Panel:
         line = self.frame(page)
         line.pack(fill="x", pady=(px(12), px(10)))
         self.label(line, "肉鴿主題", bold=True).pack(side="left")
-        Select(line, skin, self.theme, THEMES, self.save_settings, 582).pack(side="right")
+        Select(line, skin, self.theme, THEMES, self.change_theme, 582).pack(side="right")
+        line = self.frame(page)
+        line.pack(fill="x", pady=(0, px(10)))
+        self.label(line, "分隊", bold=True).pack(side="left")
+        self.squad_select = Select(line, skin, self.squad_pick, [], self.save_picks, 204, size=14)
+        self.squad_select.pack(side="left", padx=(px(8), px(12)))
+        self.label(line, "組合", bold=True).pack(side="left")
+        self.combo_select = Select(line, skin, self.combo_pick, [], self.save_picks, 204, size=14)
+        self.combo_select.pack(side="left", padx=(px(8), px(12)))
+        self.star_switch = Switch(line, skin, self.star_pick, "", self.save_picks, width=150)
+        self.show_picks()
         cards = self.frame(page)
         cards.pack(fill="x")
         self.mode_cards = {}
@@ -387,6 +399,23 @@ class Panel:
         self.logbox = tk.Text(page, width=10, height=3, state="disabled", font=skin.font(14), bg=c["card"], fg=c["muted"], bd=0,
                               highlightthickness=0, padx=px(14), pady=px(10), wrap="char", spacing1=px(3))
         self.logbox.pack(fill="both", expand=True)
+
+    def show_picks(self):
+        """依目前主題換成對應的分隊、組合與特勤幹員。"""
+        theme = self.cfg["theme"]
+        chosen, star = self.cfg["picks"].get(theme, {}), picks.STARS.get(theme)
+        self.squad_pick.set(chosen.get("squad") or picks.AUTO)
+        self.combo_pick.set(chosen.get("combo") or picks.AUTO)
+        self.star_pick.set(chosen.get("star", True))
+        if not getattr(self, "star_switch", None) or not self.star_switch.winfo_exists():
+            return  # 畫面還沒建立
+        self.squad_select.options = [picks.AUTO, *picks.SQUADS[theme]]
+        self.combo_select.options = [picks.AUTO, *picks.combos(theme)]
+        self.star_switch.pack_forget()
+        if star:
+            self.star_switch.text = f"優先{star['show']}"
+            self.star_switch.draw()
+            self.star_switch.pack(side="right")
 
     def show_mode(self):
         for key, card in self.mode_cards.items():
@@ -489,7 +518,7 @@ class Panel:
         self.speech_button = Tile(row, skin, "", self.get_speech, 170, 40, size=14)
         self.speech_button.pack(side="right")
         self.show_speech()
-        for group in ((("儲存設定", self.save_settings, "plain"), ("查看目前方法", self.show_method, "plain"), ("遊戲位置", self.choose_game, "plain")),
+        for group in ((("儲存設定", self.save_settings, "plain"), ("查看目前方法", self.show_method, "plain"), ("遊戲位置", self.choose_game, "plain"), ("擴充功能教學", self.video_guide, "plain")),
                       (("打開資料夾", self.open_folder, "plain"), ("清除暫存", lambda: self.clean_cache(True), "plain"),
                        ("一鍵刪除學習", self.ask_delete, "danger"))):
             row = self.frame(page)

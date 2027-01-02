@@ -139,6 +139,26 @@ try:
     assert app.cfg["mode"] == "hard" and app.mode_cards["hard"]["kind"] == "pick"
     app.mode_cards["auto"].invoke()
     print("LOOK OK")
+    # 分隊、組合、特勤幹員：跟著主題換，而且各自記住；有特勤幹員的主題第一次會問
+    app.show_tab("start")
+    assert app.star_switch.winfo_manager() and app.star_switch.text == "優先電弧"
+    app.squad_select.pick("天師府分隊")
+    assert app.cfg["picks"]["歲的界園志異"]["squad"] == "天師府分隊"
+    app.theme.set("水月與深藍之樹")
+    app.change_theme()
+    assert not app.star_switch.winfo_manager() and app.squad_pick.get() == "自動" and "心勝於物分隊" in app.squad_select.options
+    app.theme.set("沉淪者的黑流樹海")
+    app.change_theme()
+    app.root.update()
+    assert app.star_dialog.winfo_exists() and app.star_switch.text == "優先機械師"
+    app.star_dialog.winfo_children()[-1].winfo_children()[0].invoke()  # 不用
+    assert app.cfg["picks"]["沉淪者的黑流樹海"]["star"] is False and not app.star_pick.get()
+    app.theme.set("歲的界園志異")
+    app.change_theme()
+    assert app.squad_pick.get() == "天師府分隊" and app.star_pick.get()
+    app.squad_select.pick("自動")
+    assert app.cfg["picks"]["歲的界園志異"]["squad"] == ""
+    print("PICKS OK")
     # 影片學習：選用，勾選後才接收；收到字幕後整理成心得
     assert app.receiver.server is None and not app.cfg["videos"]
     app.accept_videos.set(True)

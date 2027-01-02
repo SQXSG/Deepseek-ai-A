@@ -68,6 +68,7 @@ footer{padding-top:24px;padding-bottom:48px;color:var(--muted)}
 @media(max-width:560px){.stage{height:380px}.node{padding:6px 11px;font-size:.9rem}.fish{width:104px}ol.steps>li{grid-template-columns:44px minmax(0,1fr)}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}html{scroll-behavior:auto}}
 #check{margin:0 0 20px;padding:14px 18px;border-radius:12px;background:#3159e0;color:#fff}#check[hidden]{display:none}#check button{margin-left:12px;padding:6px 14px;border:0;border-radius:8px;background:#fff;color:#17306e;font:inherit;cursor:pointer}
+.pic{display:block;width:100%;max-width:560px;height:auto;margin:12px 0 4px;font-family:inherit}
 </style>
 <script>
 // 先決定配色再顯示，避免閃一下；沒選過就跟著系統
@@ -85,6 +86,7 @@ document.documentElement.dataset.look=look||(matchMedia('(prefers-color-scheme:d
   <div class="actions">
     <a class="get" href="https://github.com/SQXSG/Deepseek-ai-A/releases/latest/download/Fatfish-Setup.exe">下載 Windows 安裝檔</a>
     <a href="#install">看安裝教學</a>
+    <a href="#video">Chrome 擴充功能教學（選用）</a>
     <a href="#changelog">更新日誌</a>
     <span class="meta"><span id="newest"></span>約 92 MB，適用 64 位元 Windows 10、11</span>
   </div>
@@ -179,15 +181,24 @@ document.documentElement.dataset.look=look||(matchMedia('(prefers-color-scheme:d
 </section>
 
 <section id="video">
-  <h2>選用：讓大肥魚看攻略影片</h2>
-  <p>這是另外安裝的 Chrome 擴充功能，<b>不需要的人可以跳過</b>，不影響大肥魚操作遊戲。在 YouTube 或 Bilibili 打開攻略影片，按一下大肥魚圖示，它會把內容整理成幾條心得，之後選分隊、招募、技能時拿來參考。</p>
-  <p><a class="get" href="https://github.com/SQXSG/Deepseek-ai-A/releases/latest/download/fatfish-video.zip">下載 Chrome 擴充功能</a></p>
+  <h2>選用：Chrome 擴充功能「大肥魚影片學習」</h2>
+  <p>在 YouTube 或 Bilibili 打開攻略影片，按一下大肥魚圖示，它會把內容整理成幾條心得，之後選分隊、招募、技能時拿來參考。<b>不需要的人可以跳過</b>，不影響大肥魚操作遊戲。</p>
+  <p><a class="get" href="https://github.com/SQXSG/Deepseek-ai-A/releases/latest/download/fatfish-video.zip">下載擴充功能（fatfish-video.zip）</a></p>
+  <p>它不在 Chrome 線上應用程式商店，<b>在商店搜尋不到</b>，要照下面的步驟自己加入。大約 3 分鐘，只需要做一次。</p>
   <ol class="steps">
-    <li><div><h3>打開接收功能</h3><p>在大肥魚的「進階」分頁勾選「接收影片學習」。影片沒有字幕時要用聽的，再按「下載語音模型」（只需一次）。</p></div></li>
-    <li><div><h3>解壓縮下載的檔案</h3><p>對 <code>fatfish-video.zip</code> 按右鍵，選「解壓縮全部」，放在不會刪掉的位置。</p></div></li>
-    <li><div><h3>加入 Chrome</h3><p>網址列輸入 <code>chrome://extensions</code>，打開右上角的「開發人員模式」，按「載入未封裝項目」，選剛才解壓縮的資料夾。</p></div></li>
-    <li><div><h3>打開影片，按大肥魚圖示</h3><p>圖示收在網址列右邊的拼圖裡。按「開始學習」就好。</p></div></li>
+    <li><div><h3>在大肥魚打開接收功能</h3><p>打開大肥魚（Beta.1.9.0 以上），到「進階」分頁勾選「接收影片學習」。有些影片沒有字幕，要用聽的，所以建議也按「下載語音模型」。</p><svg class="pic" viewBox="0 0 560 190" role="img" aria-label="在大肥魚的進階分頁勾選接收影片學習，並按下載語音模型"><rect x="1" y="1" width="558" height="188" rx="12" fill="var(--water)" stroke="var(--line)"/><rect x="20" y="20" width="110" height="150" rx="8" fill="#17306e" stroke="#17306e" stroke-width="1.5"/><text x="36" y="54" fill="#fff" font-size="15" font-weight="400" text-anchor="start">開始</text><text x="36" y="84" fill="#fff" font-size="15" font-weight="400" text-anchor="start">玩法</text><text x="36" y="114" fill="#fff" font-size="15" font-weight="400" text-anchor="start">快捷鍵</text><rect x="28" y="126" width="94" height="30" rx="8" fill="#f4f7ff" stroke="#f4f7ff" stroke-width="1.5"/><text x="40" y="147" fill="#17306e" font-size="15" font-weight="700" text-anchor="start">進階</text><rect x="160" y="72" width="22" height="22" rx="5" fill="#3159e0" stroke="#3159e0" stroke-width="1.5"/><path d="M165 83l5 5 8-10" fill="none" stroke="#fff" stroke-width="3"/><text x="192" y="89" fill="var(--deep)" font-size="15" font-weight="700" text-anchor="start">接收影片學習</text><rect x="386" y="64" width="148" height="38" rx="8" fill="var(--foam)" stroke="var(--line)" stroke-width="1.5"/><text x="460" y="89" fill="var(--deep)" font-size="15" font-weight="400" text-anchor="middle">下載語音模型</text><rect x="152" y="62" width="150" height="42" rx="10" fill="none" stroke="#e0632d" stroke-width="4"/><rect x="380" y="58" width="160" height="50" rx="10" fill="none" stroke="#e0632d" stroke-width="4"/></svg></div></li>
+    <li><div><h3>解壓縮</h3><p>到「下載」資料夾，對 <code>fatfish-video.zip</code> 按右鍵，選「解壓縮全部」。解壓縮後的資料夾<b>不能刪除或移動</b>，建議放在「文件」裡。</p><svg class="pic" viewBox="0 0 560 190" role="img" aria-label="在檔案總管對 fatfish-video.zip 按右鍵選解壓縮全部"><rect x="1" y="1" width="558" height="188" rx="12" fill="var(--water)" stroke="var(--line)"/><rect x="40" y="50" width="130" height="90" rx="8" fill="var(--foam)" stroke="var(--line)" stroke-width="1.5"/><path d="M84 66h30l12 12v40H84z" fill="#f2c14e" stroke="#9a7413"/><path d="M99 66v40" stroke="#9a7413" stroke-width="3" stroke-dasharray="4 4"/><text x="105" y="160" fill="var(--deep)" font-size="14" font-weight="400" text-anchor="middle">fatfish-video.zip</text><rect x="230" y="30" width="240" height="128" rx="8" fill="var(--foam)" stroke="var(--line)" stroke-width="1.5"/><text x="250" y="62" fill="var(--deep)" font-size="15" font-weight="400" text-anchor="start">開啟</text><rect x="238" y="74" width="224" height="36" rx="10" fill="none" stroke="#e0632d" stroke-width="4"/><text x="250" y="98" fill="var(--deep)" font-size="15" font-weight="700" text-anchor="start">解壓縮全部…</text><text x="250" y="138" fill="var(--deep)" font-size="15" font-weight="400" text-anchor="start">複製</text></svg></div></li>
+    <li><div><h3>加入 Chrome</h3><p>在 Chrome 網址列輸入 <code>chrome://extensions</code> 再按 Enter。打開右上角的「開發人員模式」，按左上角的「載入未封裝項目」，選剛才解壓縮的資料夾。要選<b>裡面直接看得到 <code>manifest.json</code></b> 的那一層。</p><svg class="pic" viewBox="0 0 560 190" role="img" aria-label="Chrome 擴充功能頁：右上角打開開發人員模式，左上角按載入未封裝項目"><rect x="1" y="1" width="558" height="188" rx="12" fill="var(--water)" stroke="var(--line)"/><rect x="20" y="18" width="520" height="34" rx="8" fill="var(--foam)" stroke="var(--line)" stroke-width="1.5"/><text x="36" y="41" fill="var(--deep)" font-size="15" font-weight="700" text-anchor="start">chrome://extensions</text><text x="36" y="86" fill="var(--deep)" font-size="17" font-weight="700" text-anchor="start">擴充功能</text><text x="478" y="86" fill="var(--deep)" font-size="15" font-weight="400" text-anchor="end">開發人員模式</text><rect x="488" y="70" width="42" height="22" rx="11" fill="#3159e0"/><circle cx="519" cy="81" r="8" fill="#fff"/><rect x="380" y="62" width="160" height="38" rx="10" fill="none" stroke="#e0632d" stroke-width="4"/><rect x="36" y="116" width="150" height="40" rx="8" fill="var(--foam)" stroke="var(--line)" stroke-width="1.5"/><text x="111" y="142" fill="var(--deep)" font-size="15" font-weight="700" text-anchor="middle">載入未封裝項目</text><rect x="28" y="108" width="166" height="56" rx="10" fill="none" stroke="#e0632d" stroke-width="4"/><text x="36" y="179" fill="var(--muted)" font-size="13" font-weight="400" text-anchor="start">① 先開右上角，② 再按這裡</text></svg></div></li>
+    <li><div><h3>把圖示固定在外面</h3><p>Chrome 會把新的擴充功能收起來，所以一開始看不到。按網址列右邊的拼圖圖示，再按大肥魚旁邊的圖釘。</p><svg class="pic" viewBox="0 0 560 190" role="img" aria-label="按網址列右邊的拼圖圖示，再按大肥魚旁邊的圖釘"><rect x="1" y="1" width="558" height="188" rx="12" fill="var(--water)" stroke="var(--line)"/><rect x="20" y="18" width="520" height="40" rx="8" fill="var(--foam)" stroke="var(--line)" stroke-width="1.5"/><text x="40" y="44" fill="var(--muted)" font-size="15" font-weight="400" text-anchor="start">youtube.com/watch</text><path d="M482 26h7a5 5 0 1 1 9 0h7v8a5 5 0 1 1 0 9v8h-23z" fill="none" stroke="var(--deep)" stroke-width="2.5"/><rect x="470" y="14" width="52" height="48" rx="10" fill="none" stroke="#e0632d" stroke-width="4"/><rect x="300" y="72" width="240" height="104" rx="8" fill="var(--foam)" stroke="var(--line)" stroke-width="1.5"/><text x="318" y="98" fill="var(--muted)" font-size="13" font-weight="400" text-anchor="start">擴充功能</text><image href="mascot.svg" x="316" y="112" width="40" height="35"/><text x="366" y="136" fill="var(--deep)" font-size="14" font-weight="700" text-anchor="start">大肥魚影片學習</text><path d="M500 120h14l-3 10 5 6h-18l5-6z M507 136v12" fill="none" stroke="var(--deep)" stroke-width="2.2"/><rect x="490" y="110" width="36" height="46" rx="10" fill="none" stroke="#e0632d" stroke-width="4"/><text x="40" y="120" fill="var(--deep)" font-size="15" font-weight="400" text-anchor="start">① 按拼圖</text><text x="40" y="148" fill="var(--deep)" font-size="15" font-weight="400" text-anchor="start">② 按圖釘，圖示就會固定在外面</text></svg></div></li>
+    <li><div><h3>打開影片，按大肥魚圖示</h3><p>先打開一支 YouTube 或 Bilibili 影片，按大肥魚圖示，再按「開始學習」。第一次建議用 2 到 3 分鐘的短影片試試看。</p></div></li>
   </ol>
+  <div class="faq" style="margin-top:24px">
+  <details><summary>裝好了，但找不到大肥魚圖示</summary><p>它收在網址列右邊的拼圖圖示裡，照步驟 4 固定出來。拼圖裡也沒有的話，到 <code>chrome://extensions</code> 看看它是不是被關閉了。</p></details>
+  <details><summary>出現「資訊清單檔案遺失或無法讀取」</summary><p>選錯資料夾了。選裡面直接看得到 <code>manifest.json</code> 的那一層，不要選 zip 檔。</p></details>
+  <details><summary>按鈕是灰的，或顯示「連不到大肥魚」</summary><p>按鈕是灰的，代表目前的分頁不是 YouTube 或 Bilibili 影片。顯示「連不到大肥魚」時，確認大肥魚開著，而且「進階」分頁有勾選「接收影片學習」。</p></details>
+  <details><summary>可以用 Edge 嗎</summary><p>可以試試看，做法相同，網址改成 <code>edge://extensions</code>。我們只用 Chrome 測試過。</p></details>
+  <details><summary>怎麼更新或移除</summary><p>更新：下載新的 zip，解壓縮並覆蓋原本的資料夾，再到 <code>chrome://extensions</code> 按大肥魚的重新整理圖示。移除：在同一頁按「移除」，再刪掉資料夾。</p></details>
+  </div>
   <h3 style="margin-top:28px;margin-bottom:12px">三種學習方式</h3>
   <ul class="plain">
     <li><b>自動：</b>有字幕就讀字幕，幾秒就好；沒有字幕就慢速播放，聽語音並看畫面上的文字。</li>
@@ -200,6 +211,8 @@ document.documentElement.dataset.look=look||(matchMedia('(prefers-color-scheme:d
 
 <section>
   <h2>常見問題</h2>
+  <details><summary>找不到 Chrome 擴充功能</summary><p>它是選用功能，不在大肥魚安裝檔裡，也不在 Chrome 線上應用程式商店。到<a href="#video">擴充功能教學</a>下載並照圖加入。</p></details>
+  <details><summary>想指定分隊、招募組合，或優先招募某位幹員</summary><p>在「開始」分頁選好主題後，可以選分隊和組合，每個主題分開記。界園可以勾選「優先電弧」，黑流樹海可以勾選「優先機械師」。選「自動」時，大肥魚會翻到最右邊看完所有選項，再依成績嘗試。</p><p>指定的分隊要先在遊戲裡解鎖。找不到時，它會在紀錄裡說明，並改選其他分隊。</p></details>
   <details><summary>按 P 沒有反應</summary><p>先點一下遊戲畫面再按。仍然沒反應時，看「操作權限」是不是紅燈，是的話按「修正」。</p></details>
   <details><summary>怎麼更新或移除</summary><p>按大肥魚視窗左下角的「更新版本」就會自動更新。也可以下載新的安裝檔，如果大肥魚還開著，它會問你要不要關閉。設定和學習紀錄都會保留。要移除時，到 Windows「設定」的應用程式清單，選「大肥魚」解除安裝。</p></details>
   <details><summary>一鍵啟動找不到明日方舟</summary><p>在「進階」分頁按「遊戲位置」，選擇明日方舟、鷹角啟動器或模擬器的捷徑，只要選一次。如果打開的是啟動器，還要在裡面按開始遊戲，燈才會變綠。</p></details>

@@ -14,6 +14,7 @@ from pathlib import Path
 import cache
 import checks
 import hotkeys
+import picks
 import speech
 import update
 import videos
@@ -49,6 +50,7 @@ DEFAULTS = {
     "idle_mode": "wait",  # 玩家操作時：wait 等待，learn 順便學習
     "num_ctx": 4096,  # 記憶長度
     "videos": False,  # 接收 Chrome 擴充功能送來的影片
+    "picks": {},  # 每個主題指定的分隊、招募組合、要不要優先招募特勤幹員
     "fps": 0,  # 背景每秒看幾次畫面；0 是自動
     "auto_clean": True,  # 自動清除暫存
     "max_minutes": 180,  # 最高思考時間
@@ -891,10 +893,57 @@ class App(Panel):
         for name in ("theme", "mode", "idle_mode", "hotkey", "like", "dislike",
                      "auto_clean", "see", "pause_think", "fast", "battle_self"):  # 影片學習另外處理
             getattr(self, name).set(self.cfg[name])
+        self.show_picks()
         for var, options, value, normal in ((self.limit, TIMES, self.cfg["max_minutes"], "3 小時"),
                                             (self.memory, MEMORY, self.cfg["num_ctx"], "4096（預設）"),
                                             (self.fps, FPS, self.cfg["fps"], "自動（預設）")):
             var.set({v: k for k, v in options.items()}.get(value, normal))
+
+    def save_picks(self):
+        """分隊、招募組合、特勤幹員：每個主題分開記。"""
+        if self.state != "idle":
+            self.show_settings()
+            self.write("請先停止操作，再修改設定")
+            return
+        pick = {"squad": self.squad_pick.get(), "combo": self.combo_pick.get()}
+        pick = {k: "" if v == picks.AUTO else v for k, v in pick.items()}
+        self.cfg["picks"] = {**self.cfg["picks"], self.cfg["theme"]: {**pick, "star": bool(self.star_pick.get())}}
+        save(CONFIG_FILE, self.cfg)
+        self.idle_text("設定已儲存")
+
+    def change_theme(self):
+        """換主題後，載入這個主題的選擇；有特勤幹員而且還沒問過就問一次。"""
+        old = self.cfg["theme"]
+        self.save_settings()
+        self.show_picks()
+        theme = self.cfg["theme"]
+        if theme != old and theme in picks.STARS and "star" not in self.cfg["picks"].get(theme, {}):
+            self.ask_star(theme)
+
+    def ask_star(self, theme):
+        star, skin = picks.STARS[theme], self.skin
+        d = tk.Toplevel(self.root, padx=skin.px(22), pady=skin.px(18), bg=skin.c["bg"])
+        d.title("優先招募")
+        d.transient(self.root)
+        d.resizable(False, False)
+        self.label(d, f"「{theme}」要優先招募{star['show']}嗎？", 17, True).pack(anchor="w")
+        self.label(d, f"{star['show']}是六星{star['job']}，在這個主題有專屬加成。\n選擇後，大肥魚會優先拿{star['job']}招募券。之後可以在「開始」分頁更改。",
+                   ink="muted").pack(anchor="w", pady=(skin.px(8), 0))
+        row = self.frame(d)
+        row.pack(anchor="e", pady=(skin.px(16), 0))
+
+        def choose(yes):
+            d.destroy()
+            self.star_pick.set(yes)
+            self.save_picks()
+        Tile(row, skin, "不用", lambda: choose(False), 90).pack(side="left", padx=(0, skin.px(8)))
+        Tile(row, skin, f"優先招募{star['show']}", lambda: choose(True), 170, kind="main").pack(side="left")
+        self.dark_title(d)
+        d.grab_set()
+        self.star_dialog = d
+
+    def video_guide(self):
+        webbrowser.open(update.SITE + "#video")
 
     def keep_text(self):
         """離開輸入框時自動儲存；沒有改就不動。"""

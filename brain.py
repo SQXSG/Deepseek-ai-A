@@ -10,6 +10,7 @@ from http.client import HTTPConnection, HTTPException
 
 from vision import (card_levels, card_rank, classify, dim_flags, find_back, find_doors, find_icons, green_tiles, motion_near, moved,
                     find_ticks, place_name, skill_slots, start_ready)
+from picks import COMBOS, STARS, show
 from zh import simple
 
 OLLAMA = ("127.0.0.1", 11434)
@@ -74,6 +75,10 @@ TIPS = {
         "電弧（畫面文字「电弧」）是六星輔助，在界園有專屬加成：招募希望消耗較低、召喚物更強、每到新的一層再增強。"
         "優先選有輔助招募券的組合或獎勵，再用輔助券招募電弧。自己的電弧練度不足時，可從助戰選滿練的電弧。"
         "「特勤分队」會自帶電弧，選了它就不必再用助戰抓電弧，可把助戰留給主力輸出。"),
+    "沉淪者的黑流樹海": (
+        "機械師（畫面文字「机械师」）是六星重裝，黑流樹海的主題特勤幹員，他的結構性原理在這個主題持續時間無限。"
+        "優先選有重裝招募券的組合或獎勵，再用重裝券招募機械師。自己的練度不足時，可從助戰選。"
+        "機械師精英化 2 後，「特勤分队」會自帶他。"),
 }
 # 幹員技能的已查證資料與平常的選擇；其他幹員由 DeepSeek 依常識與過去成績判斷
 SKILLS = {
@@ -82,7 +87,6 @@ SKILLS = {
         2: "環形鱗地：自身與召喚物攻擊提升，召喚物持續向前方發射更多、更遠的子彈，放近戰位。平常首選，適合敵人沿直線走的地圖",
         3: "手牽手：攻擊大幅提升，使敵人停頓、減速並更怕法術，召喚物放遠程位。需要精英化 2，適合有高台、敵人血厚時"}},
 }
-STARS = {"歲的界園志異": {"name": "电弧", "class": "辅助", "squad": "特勤分队"}}
 NODES = ["紧急作战", "作战", "不期而遇", "诡意行商", "安全的角落", "幕间余兴", "古堡馈赠", "得偿所愿",
          "兴致盎然", "误入奇境", "指点迷津", "失与得", "先行一步", "拾遗", "传说"]
 
@@ -168,6 +172,9 @@ class Handback(Exception):
 
 class ModelTrouble(Handback):
     """Ollama 執行失敗，例如記憶體不足。"""
+
+
+COMBO_WORDS = {simple(name): jobs for name, jobs in COMBOS.items()}
 
 
 class TooSlow(ValueError):
@@ -590,6 +597,9 @@ class Formulas:
                     step["do"]["text"] = simple(step["do"]["text"])
             self.soften(theme)
             for step in theme["steps"]:  # 1.8.1 以前沒有分目標：只有存款和放棄探索能確定是刷錢
+                if "text" in step["do"]:  # 對照表補字後，以前學的也要對得上
+                    step["do"]["text"] = simple(step["do"]["text"])
+                step["sig"] = [simple(x) for x in step["sig"]]
                 if step["mode"] == "watch" and "aim" not in step:
                     text = step["do"].get("text", "")
                     step["aim"] = "money" if "quit" in step["do"] or "投资" in text or any(
@@ -925,6 +935,7 @@ class Agent:
         self.deposits = self.deposit_misses = self.refreshes = 0
         self.got_star, self.squad, self.tried = False, "", set()
         self.fights = 0
+        self.combo, self.lost_pick = "", set()  # 這輪選的招募組合；找不到的指定項目
 
     # 共用
     def vote(self, good):
@@ -1452,6 +1463,106 @@ class Agent:
         close = [n for hit, _, n in sorted(ranked, reverse=True) if hit]
         return close[:most] or self.video_notes[:2]
 
+    # 分隊與招募組合：一頁放不下，右邊還有
+    @property
+    def wish(self):
+        """玩家在控制台為這個主題指定的分隊、組合，以及要不要優先招募特勤幹員。"""
+        return (self.cfg.get("picks") or {}).get(self.theme, {})
+
+    @property
+    def star(self):
+        return STARS.get(self.theme) if self.wish.get("star", True) else None
+
+    @property
+    def facts(self):
+        """主題資料；玩家不想優先招募特勤幹員時就不提。"""
+        return TIPS.get(self.theme, "") if self.star else ""
+
+    def carousel(self, items):
+        """是不是選分隊或招募組合的頁面。回傳 (種類, {名稱: 文字位置})，只算完整露出來的。"""
+        width = self.image.size[0]
+        squads, combos = {}, {}
+        for it in items:
+            text, half = simple(it["text"]), it.get("w", 0) / 2
+            if half and (it["x"] - half < width * 0.004 or it["x"] + half > width * 0.996):
+                continue  # 被螢幕邊緣切掉的名字不完整
+            if text.endswith("分队") and 4 <= len(text) <= 8 and text != "选择分队":
+                squads.setdefault(text, it)
+            elif 3 <= len(text) <= 5:
+                name = next((c for c in COMBO_WORDS if text == c or SequenceMatcher(None, text, c).ratio() >= 0.75), None)
+                if name:
+                    combos.setdefault(name, it)
+        if len(squads) >= 2:
+            return "分隊", squads
+        if len(combos) >= 2 or (combos and has(items, "招募组合")):
+            return "組合", combos
+        return "", {}
+
+    def slide(self, way):
+        """翻到右邊（1）或左邊（-1）的卡片。回傳這一頁的名稱；和之前一樣代表到底了。"""
+        start, end = ([0.72, 0.5], [0.26, 0.5]) if way > 0 else ([0.28, 0.5], [0.74, 0.5])
+        self.guard()
+        if self.busy():
+            raise UserBusy("玩家正在操作")
+        self.mark = None
+        self.win.drag(start, end, 0.5)
+        self.settle(3)
+        return self.carousel(self.look(full=True))
+
+    def find_card(self, kind, wanted):
+        """把名為 wanted 的卡片翻出來，先往右、再往左。wanted 是空的就把全部看一遍。回傳 (位置, 看過的名稱)。"""
+        found_kind, shown = self.carousel(self.look(full=True))
+        names = list(shown)
+        for way in (1, -1):
+            for _ in range(12):
+                if found_kind != kind:
+                    return None, names
+                if wanted in shown:
+                    return shown[wanted], names
+                before = set(shown)
+                self.think(f"往{'右' if way > 0 else '左'}看還有哪些{kind}" + (f"，找「{show(wanted)}」" if wanted else ""))
+                found_kind, shown = self.slide(way)
+                names += [n for n in shown if n not in names]
+                if set(shown) == before:
+                    break
+            if not wanted:
+                break
+        return None, names
+
+    def choose_card(self, kind):
+        """選分隊或招募組合：玩家指定的優先，否則由程式依成績嘗試。"""
+        known = self.plays.data.setdefault("cards", {}).setdefault(self.theme, {})
+        want = simple(self.wish.get("squad" if kind == "分隊" else "combo", ""))
+        want = "" if want in self.lost_pick else want
+        why = "你指定的" + kind
+        for _ in range(3):
+            if not want:
+                again = self.plays.of(self.theme, self.mode)["runs"] % 5 == 0  # 每 5 輪重看一次，才會發現新解鎖的
+                if kind not in known or again:  # 第一次先全部看過，才知道右邊還有什麼
+                    _, known[kind] = self.find_card(kind, "")
+                    self.say(f"這個主題可以選的{kind}：" + "、".join(show(n) for n in known[kind]))
+                options = [n for n in known[kind] if n not in self.lost_pick]
+                if kind == "組合" and self.star and self.squad != self.star["squad"]:
+                    close = [n for n in options if self.star["class"] in COMBO_WORDS.get(n, ())]
+                    options, why = close or options, f"有{self.star['job']}招募券，可以招募{self.star['show']}" if close else ""
+                if not options:
+                    known.pop(kind, None)
+                    return None
+                if kind == "分隊" or not why or why.startswith("你指定"):
+                    why = f"這輪試試不同{kind}" if self.plays.exploring(self.theme, self.mode) else f"用成績最好的{kind}"
+                want = self.plays.pick(self.theme, self.mode, kind, options)
+            target, names = self.find_card(kind, want)
+            if target:
+                known[kind] = list(dict.fromkeys(known.get(kind, []) + names)) if kind in known else known.get(kind) or []
+                if not known[kind]:
+                    known.pop(kind)  # 沒有全部看過，不要當成完整名單
+                return why, {"text": want, "choice": [kind, want]}, target
+            self.lost_pick.add(want)
+            self.say(f"沒有找到「{show(want)}」，可能還沒解鎖，改用其他{kind}")
+            known.pop(kind, None)  # 名單可能變了，重新看一次
+            want = ""
+        return None
+
     def tick_rule(self, items):
         """展示結果的頁面直接按 ✓；其他頁面試過一次沒進展，也先按 ✓。"""
         if self.on_map(items) and not self.stuck:
@@ -1905,7 +2016,7 @@ class Agent:
             if fresh and self.is_option(do.get("text", "")):
                 self.used.add(id(step))
                 continue
-            if do.get("text", "").endswith("分队") and do["text"] != self.squad:
+            if (do.get("text", "").endswith("分队") and do["text"] != self.squad) or (do.get("text") in COMBO_WORDS and do["text"] != self.combo):
                 self.used.add(id(step))  # 分隊由每輪的嘗試決定
                 continue
             if self.deposit_done and "投资" in do.get("text", ""):
@@ -1967,7 +2078,7 @@ class Agent:
                 options.append((text != "继续招募", title, it, do))
         if not options:
             return None
-        star = STARS.get(self.theme, {}).get("class", "")
+        star = (self.star or {}).get("class", "")
         _, title, it, do = min(options, key=lambda o: (
             o[0], self.got_star or not star or star not in simple(o[1]["text"]), o[1]["x"]))
         self.voucher = simple(title["text"])
@@ -1998,7 +2109,7 @@ class Agent:
             name = simple(card["text"])
             self.allow_again(sure)  # 換了人選，確認招募可以再按
             return press(why, card, {"text": name, "choice": ["招募", name]})
-        star = STARS.get(self.theme)
+        star = self.star
         if star:
             mine = next((c for c in cards if star["name"] in simple(c["text"])), None)
             if mine:
@@ -2088,14 +2199,12 @@ class Agent:
 
         def go(why, text, kind, option):
             return why, {"text": text, "choice": [kind, option]}, seen[text]
-        squads = [t for t in seen if t.endswith("分队") and 4 <= len(t) <= 8]
-        if len(squads) >= 2:
-            if self.squad:
+        kind, shown = self.carousel(items)
+        if kind:
+            if self.squad if kind == "分隊" else self.combo:
                 return None
-            option = self.plays.pick(self.theme, self.mode, "分隊", squads)
-            new = self.plays.exploring(self.theme, self.mode)
-            return go("這輪試試不同分隊" if new else "用成績最好的分隊", option, "分隊", option)
-        star = STARS.get(self.theme)
+            return self.choose_card(kind)
+        star = self.star
         if star and not self.got_star and self.kind(items) == "招募" and not has(items, "诡意行商"):
             name = star["name"]
             found = next((t for t in seen if name in t and len(t) <= 6), None)
@@ -2104,14 +2213,14 @@ class Agent:
             if not found:
                 voucher = next((t for t in seen if "招募券" in t and star["class"] in t and len(t) <= 30), None)
                 if voucher and voucher not in self.tried:
-                    return go("先拿能招募電弧的券", voucher, "招募券", star["class"])
+                    return go(f"先拿能招募{star['show']}的券", voucher, "招募券", star["class"])
                 # 特勤分隊已自帶電弧，不必佔用助戰
                 if self.squad != star["squad"]:
                     if "更新列表" in seen and self.refreshes < 2:
                         self.refreshes += 1
-                        return go("助戰還沒看到電弧，更新列表", "更新列表", "助戰", "更新列表")
+                        return go(f"助戰還沒看到{star['show']}，更新列表", "更新列表", "助戰", "更新列表")
                     if "选择助战" in seen and has(items, star["class"]) and "选择助战" not in self.tried:
-                        return go("從助戰找滿練的電弧", "选择助战", "助戰", "选择助战")
+                        return go(f"從助戰找滿練的{star['show']}", "选择助战", "助戰", "选择助战")
         nodes = [t for t in seen if t in NODES and t not in self.tried]
         if len({t for t in seen if t in NODES}) >= 2 and nodes and not self.picked_node:
             if self.mode == "money" and "诡意行商" in nodes:
@@ -2138,9 +2247,11 @@ class Agent:
             kind, option = do["choice"]
             if kind == "分隊":
                 self.squad = option
+            elif kind == "組合":
+                self.combo = option
             elif kind == "招募券":
                 self.voucher = do["text"]
-            elif kind == "招募" and option == STARS.get(self.theme, {}).get("name"):
+            elif kind == "招募" and option == (self.star or {}).get("name"):
                 self.got_star = True
             self.route.append([kind, option])
         elif "text" in do and self.kind(items):
@@ -2184,7 +2295,7 @@ class Agent:
                   "分隊、招募、技能、路線各選什麼、為什麼。只根據資料，試過一次的只能說「還要再試」，"
                   "不可編造。用繁體中文，200 字以內。")
         user = fit({"theme": self.theme, "mode": MODES[self.mode][0], "score_means": meaning,
-                           "facts": TIPS.get(self.theme, ""), "video_notes": self.video_notes[:10], "table": self.plays.table(self.theme, self.mode),
+                           "facts": self.facts, "video_notes": self.video_notes[:10], "table": self.plays.table(self.theme, self.mode),
                            "recent": d["recent"], "old_method": d["method"]},
                    self.room(system), ("recent", "table", "video_notes", "old_method"))
         try:
@@ -2249,7 +2360,7 @@ class Agent:
         picking = self.kind(items) in ("招募", "技能") or has(items, "分队")
         prompt = {
             "theme": f"{self.theme}（畫面關鍵字 {word}，難度名稱 {level}）",
-            "facts": TIPS.get(self.theme, ""),
+            "facts": self.facts,
             "method": self.plays.of(self.theme, self.mode)["method"],
             "tried": self.plays.table(self.theme, self.mode),
             "try_new": self.plays.exploring(self.theme, self.mode),
@@ -2513,7 +2624,7 @@ class Agent:
             "emergency": emergency, "cost": cost, "life": life,
             "slots": {str(i): s["cost"] for i, s in enumerate(ready)},
             "deployed": [ZONES[z] for z in zones],
-            "player_votes": self.formulas.advice(self.theme, "battle", [], 4), "facts": TIPS.get(self.theme, "")[:80]}, ensure_ascii=False)
+            "player_votes": self.formulas.advice(self.theme, "battle", [], 4), "facts": self.facts[:80]}, ensure_ascii=False)
         title = "緊急！" if emergency else "作戰思考："
 
         def live(text):

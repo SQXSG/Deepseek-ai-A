@@ -348,7 +348,7 @@ scr = {"sq": squad, "sq2": squad + [it("已选择", 4, 4)], "own": own, "sup": s
 w = Win(scr, lambda n, d: flow.get((n, d), n), "sq")
 a = agent(w, [("click", "2"), ("handback", "x")])
 assert a.run() == "x"
-assert w.did == ["指挥分队", "确认", "选择助战", "更新列表", "电弧"], w.did
+assert [d for d in w.did if d[0] != "drag"] == ["指挥分队", "确认", "选择助战", "更新列表", "电弧"], w.did
 assert "facts" in a.asked[0] and "電弧" in a.asked[0] and a.got_star
 w = Win({"own": own}, None, "own")
 a = agent(w, [("handback", "x")])
@@ -1312,6 +1312,79 @@ assert hk.problem("like", 0x20, used) == "空白鍵 已被「遊戲的暫停」�
 assert hk.problem("like", ord("K"), used) == hk.problem("like", 0x78, used) == ""  # 原本的鍵、F9
 assert "英文字母" in hk.problem("like", 0xBA, used)
 assert set(hk.HOTKEYS.values()) <= set(hk.WATCHED) and set(b.KEYS.values()) <= set(hk.WATCHED)
+
+# 分隊與組合一頁放不下（玩家截圖）：往右翻到底，知道全部有哪些；指定的會翻出來選
+import picks
+
+
+def card(text, x):
+    return {"text": text, "x": x, "y": 728, "w": 34 * len(text), "h": 34}
+
+
+class Shelf(Win):
+    """用玩家截圖的位置排出三頁分隊、兩頁組合；拖曳換頁，點了卡片就到下一關。"""
+    decks = {
+        "分隊": [[card("指揮分隊", 229), card("特勤分隊", 612), card("後勤分隊", 995), card("突擊戰術分隊", 1379), card("遠程戰術分隊", 1763)],
+               [card("分隊", 27), card("破壞戰術分隊", 332), card("高台突破分隊", 716), card("地面突破分隊", 1099), card("高規格分隊", 1482), card("遊客分隊", 1865)],
+               [card("客分隊", 42), card("司歲台分隊", 397), card("天師府分隊", 780), card("花團錦簇分隊", 1164), card("棋行險著分隊", 1547), card("歲影回", 1872)],
+               [card("棋行險著分隊", 1100), card("歲影回音分隊", 1500)]],
+        "組合": [[card("先手必勝", 179), card("穩紮穩打", 562), card("取長補短", 946), card("靈活部署", 1329), card("堅不可摧", 1713)],
+               [card("靈活部署", 900), card("堅不可摧", 1300), card("隨心所欲", 1690)]]}
+
+    def __init__(self):
+        super().__init__(None, None, "分隊")
+        self.page, self.took, self.turns = 0, [], 0
+
+    def capture(self):
+        if self.now == "end":
+            im = Big([it("充值")])
+        else:
+            title = "選擇分隊" if self.now == "分隊" else "選擇招募組合"
+            im = Big([it(title, 1000, 45), it("目標生命值", 290, 26)] + [dict(c) for c in self.decks[self.now][self.page]])
+        im.name = f"{self.now}{self.page}"
+        return im
+
+    def drag(self, a, c, d):
+        self.turns += 1
+        way = 1 if a[0] > c[0] else -1
+        self.page = max(0, min(len(self.decks[self.now]) - 1, self.page + way))
+
+    def act(self, what):
+        self.took.append(what)
+        if self.now == "分隊":
+            self.now, self.page = "組合", 0
+        else:
+            self.now = "end"
+
+
+def pick_run(theme="歲的界園志異", plays=None, **wish):
+    w = Shelf()
+    a = agent(w, [])
+    a.plays = plays or b.Plays()
+    a.cfg["picks"], a.theme, a.said = {theme: wish}, theme, []
+    a.say = a.said.append
+    assert "充值" in a.run(), (w.took, a.said)
+    return w, a
+
+
+w, a = pick_run(squad="天師府分隊", combo="隨心所欲")
+assert w.took == ["天師府分隊", "隨心所欲"], (w.took, a.said)
+w, a = pick_run(squad="商賈分隊", combo="取長補短")  # 指定的還沒解鎖：說明後改用其他的
+assert any("商賈分隊" in t and "解鎖" in t for t in a.said) and w.took[1] == "取長補短", (w.took, a.said)
+shelf = b.Plays()
+w, a = pick_run(plays=shelf)  # 沒指定：先看過全部，界園優先有輔助券的組合
+known = shelf.data["cards"]["歲的界園志異"]
+assert len(known["分隊"]) == 14 and "岁影回音分队" in known["分隊"] and "客分队" not in known["分隊"], known
+assert len(known["組合"]) == 6 and w.took[1] in ("取長補短", "靈活部署") or w.took[0] == "特勤分隊", w.took
+turns = w.turns
+shelf.of("歲的界園志異", "auto")["runs"] = 1
+w, a = pick_run(plays=shelf, squad="指揮分隊", star=False)  # 名單記得了，不必每次重翻
+assert w.took[0] == "指揮分隊" and w.turns < turns and a.star is None and a.facts == ""
+w, a = pick_run("沉淪者的黑流樹海", squad="指揮分隊")
+assert w.took[1] in ("穩紮穩打", "堅不可摧") and "機械師" in a.facts, w.took  # 黑流樹海優先重裝券
+sets = {t: {b.simple(x) for x in s} for t, s in picks.SQUADS.items()}
+assert {"天师府分队", "堡垒战术分队", "商贾分队", "棋行险着分队"} <= sets["歲的界園志異"] and "多边贸易分队" in sets["沉淪者的黑流樹海"]
+assert set(picks.SQUADS) == set(picks.STARS) | set(b.THEMES) == set(b.THEMES)
 
 # 影片學習：只接受自己的擴充功能，收到後整理成心得
 import http.client
