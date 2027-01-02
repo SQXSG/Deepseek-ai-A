@@ -95,7 +95,7 @@ action：
 - wait：等畫面變化
 「✓ 確認按鈕」用來確認並繼續；沒有其他事要選時就按它。「按鈕」優先於「文字」，（灰暗）通常不能按。
 info 和 notes 只供參考，不能點。feedback 有內容時，一定要換別的做法。
-facts 是已查證的資料。player_votes 是玩家的意見，只當參考。
+facts 是已查證的資料。player_votes 是玩家的意見，video_notes 是攻略影片的心得，都只當參考。
 reason 用繁體中文，15 字以內。"""
 
 ACTION_SCHEMA = {
@@ -896,6 +896,7 @@ class Agent:
         self.scouted, self.map_info, self.prepared = None, {}, False  # 出戰前：看過的關卡、地圖資訊、技能是否選好
         self.slots, self.find_ticks = slots, ticks
         self.undecided, self.sorting = [], []
+        self.video_notes = []  # 從攻略影片整理的心得
         self.weak, self.here = False, 0  # 上次只差一段字；在同一個畫面停留幾步
         self.dims, self.show, self.mark = dims, show, None  # 灰暗判斷；給玩家看的畫面；上次點的位置
         self.latest, self.votes, self.sig, self.battle_score = None, [], [], 0
@@ -1226,9 +1227,9 @@ class Agent:
                                                        if any(s["n"] == k for s in m["skills"])}} if known else {}),
                          **({"history": past} if past else {})})
         prompt = fit({"map": self.map_info, "team": rows, "all_members": [m["name"] for m in team],
-                      "note": self.cfg.get("goal", "")[:100],
+                      "note": self.cfg.get("goal", "")[:100], "video_notes": self.hints(items, 3),
                       "player_votes": self.formulas.advice(self.theme, "ui", self.sig, 3)},
-                     self.room(PREP_SYSTEM), ("player_votes", "all_members"))
+                     self.room(PREP_SYSTEM), ("video_notes", "player_votes", "all_members"))
         self.think("看隊伍的技能適不適合這張地圖，思考中…")
 
         def live(text):
@@ -1443,6 +1444,13 @@ class Agent:
         icon = next((i for i in self.icon_choices(items)
                      if abs(i["x"] - ask["x"]) < wide and 0 < i["y"] - ask["y"] < wide), None)
         return ("按下方的 ✓ 確認", {"pos": icon["pos"]}, icon) if icon else None
+
+    def hints(self, items, most=5):
+        """影片心得裡，和目前畫面有關的幾條；都沒有關係時給最新的兩條。"""
+        words = {simple(i["text"]) for i in items if 2 <= len(i["text"]) <= 8}
+        ranked = [(sum(w in simple(n) for w in words), -k, n) for k, n in enumerate(self.video_notes)]
+        close = [n for hit, _, n in sorted(ranked, reverse=True) if hit]
+        return close[:most] or self.video_notes[:2]
 
     def tick_rule(self, items):
         """展示結果的頁面直接按 ✓；其他頁面試過一次沒進展，也先按 ✓。"""
@@ -2047,7 +2055,7 @@ class Agent:
             "cards": {str(i): c["show"] for i, c in enumerate(pool)},
             "used": {c["text"]: table.get(simple(c["text"]), {"n": 0})["n"] for c in pool},
             "try_new": self.plays.exploring(self.theme, self.mode),
-            "note": self.cfg.get("goal", "")[:100],
+            "note": self.cfg.get("goal", "")[:100], "video_notes": self.hints(items, 3),
             "player_votes": self.formulas.advice(self.theme, "ui", self.sig, 3)}, ensure_ascii=False)
         self.think("比較人選的練度，思考中…")
 
@@ -2176,9 +2184,9 @@ class Agent:
                   "分隊、招募、技能、路線各選什麼、為什麼。只根據資料，試過一次的只能說「還要再試」，"
                   "不可編造。用繁體中文，200 字以內。")
         user = fit({"theme": self.theme, "mode": MODES[self.mode][0], "score_means": meaning,
-                           "facts": TIPS.get(self.theme, ""), "table": self.plays.table(self.theme, self.mode),
+                           "facts": TIPS.get(self.theme, ""), "video_notes": self.video_notes[:10], "table": self.plays.table(self.theme, self.mode),
                            "recent": d["recent"], "old_method": d["method"]},
-                   self.room(system), ("recent", "table", "old_method"))
+                   self.room(system), ("recent", "table", "video_notes", "old_method"))
         try:
             reply = self.ask(self.cfg["model"], system, user, METHOD_SCHEMA, lambda _: self.guard())
             d["method"] = str(reply["method"]).strip()[:600] or d["method"]
@@ -2249,16 +2257,17 @@ class Agent:
             "feedback": self.feedback,
             "dim_record": "點過 {tried} 次，有效 {worked} 次".format(**self.formulas.dim_record(self.theme)),
             "player_votes": self.formulas.advice(self.theme, "ui", self.sig),
+            "video_notes": self.hints(items),
             "lessons": self.lessons[:5],
             "recent": [{k: e[k] for k in ("did", "result")} for e in self.log[-3:]],  # 題目越短想得越快
             **view,
             "clickable": {str(i): label(it) for i, it in enumerate(choices)},
         }
         need = {"goal", "player_note", "player_votes", "feedback", "clickable", "screen", "info", "notes"}
-        need |= {"theme", "facts", "method", "tried", "try_new"} if picking else set()
-        need |= {"recent", "lessons", "dim_record"} if failed else set()
+        need |= {"theme", "facts", "method", "tried", "try_new", "video_notes"} if picking else set()
+        need |= {"recent", "lessons", "dim_record", "video_notes"} if failed else set()
         prompt = fit({k: v for k, v in prompt.items() if k in need and v not in ("", [], {})}, self.room(SYSTEM),
-                     ("tried", "lessons", "method", "notes", "recent", "player_votes", "facts"))
+                     ("tried", "lessons", "method", "notes", "recent", "video_notes", "player_votes", "facts"))
         short = fit({"goal": goal, "player_note": self.cfg.get("goal", ""),
                      "feedback": self.feedback + "玩家覺得想太久沒有意義，直接選最合理的一項，reason 20 字以內",
                      "info": view.get("info", [])[:8], "clickable": {str(i): label(it) for i, it in enumerate(choices)}},

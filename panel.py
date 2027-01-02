@@ -228,6 +228,7 @@ class Panel:
         self.theme, self.mode, self.idle_mode, self.limit, self.memory, self.fps = (text() for _ in range(6))
         self.hotkey, self.like, self.dislike = (text() for _ in range(3))
         self.auto_clean, self.see, self.pause_think, self.fast, self.battle_self = (yes() for _ in range(5))
+        self.accept_videos = tk.BooleanVar(value=self.cfg["videos"])
         self.listening, self.listen_down, self.tab = None, set(), "start"
         self.holder, self.checks, self.note, self.updating = None, {}, "", False
         self.show_settings()
@@ -447,6 +448,11 @@ class Panel:
         self.label(page, "遊戲本身使用：E 開技能、Q 撤退、F 倍速、V 放棄行動、空白鍵暫停、Esc 返回。這些鍵不能選。",
                    14, ink="muted", wraplength=px(660)).pack(fill="x")
 
+    def show_speech(self):
+        have, busy = self.speech_ready(), bool(self.fetching and self.fetching.is_alive())
+        self.speech_button.config(text="語音模型已安裝" if have else "下載中…" if busy else "下載語音模型",
+                                  state="disabled" if have or busy else "normal")
+
     def show_keys(self):
         for name, var in (("hotkey", self.hotkey), ("like", self.like), ("dislike", self.dislike)):
             self.key_buttons[name].config(text=var.get(), kind="plain")
@@ -477,6 +483,12 @@ class Panel:
                                     ("每秒看畫面", self.fps, self.FPS)):
             Select(line(title), skin, var, options, self.save_settings, 520).pack(side="right")
         Switch(page, skin, self.auto_clean, "自動清除暫存", self.toggle_clean, about="設定和學習內容都會保留", width=660).pack(anchor="w")
+        row = self.frame(page)
+        row.pack(fill="x")
+        Switch(row, skin, self.accept_videos, "接收影片學習", self.toggle_videos, about="搭配 Chrome 擴充功能，選用", width=450).pack(side="left")
+        self.speech_button = Tile(row, skin, "", self.get_speech, 170, 40, size=14)
+        self.speech_button.pack(side="right")
+        self.show_speech()
         for group in ((("儲存設定", self.save_settings, "plain"), ("查看目前方法", self.show_method, "plain"), ("遊戲位置", self.choose_game, "plain")),
                       (("打開資料夾", self.open_folder, "plain"), ("清除暫存", lambda: self.clean_cache(True), "plain"),
                        ("一鍵刪除學習", self.ask_delete, "danger"))):

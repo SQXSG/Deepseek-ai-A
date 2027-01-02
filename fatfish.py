@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import webbrowser
@@ -13,10 +14,13 @@ from pathlib import Path
 import cache
 import checks
 import hotkeys
+import speech
 import update
-from brain import AIMS, KEYS, MODES, THEMES, Agent, Finished, Formulas, Handback, Load, Plays, UserBusy, ask_ollama
+import videos
+from brain import AIMS, KEYS, MODES, THEMES, Agent, Finished, Formulas, Handback, Load, Plays, UserBusy, ask_ollama, real_ctx
 from eyes import Eyes
 from hotkeys import HOTKEYS
+from receiver import Receiver
 from panel import COLORS, Panel, Tile  # noqa: F401
 from version import VERSION
 from vision import Reader, find_icons, preview
@@ -28,6 +32,7 @@ LESSON_FILE = DATA / "lessons.json"
 LOG_FILE = DATA / "runs.jsonl"
 FORMULA_FILE = DATA / "formulas.json"
 PLAY_FILE = DATA / "plays.json"
+VIDEO_FILE = DATA / "videos.json"  # 影片心得
 
 DEFAULTS = {
     "hotkey": "P",
@@ -43,6 +48,7 @@ DEFAULTS = {
     "fast": True,  # 作戰時用 F 切換 2 倍速
     "idle_mode": "wait",  # 玩家操作時：wait 等待，learn 順便學習
     "num_ctx": 4096,  # 記憶長度
+    "videos": False,  # 接收 Chrome 擴充功能送來的影片
     "fps": 0,  # 背景每秒看幾次畫面；0 是自動
     "auto_clean": True,  # 自動清除暫存
     "max_minutes": 180,  # 最高思考時間
@@ -395,6 +401,10 @@ class App(Panel):
         if self.cfg["mode"] not in MODES:
             self.cfg["mode"] = DEFAULTS["mode"]
         self.lessons = load(LESSON_FILE, [])
+        self.library = load(VIDEO_FILE, [])
+        self.receiver = Receiver(DATA / "videos", self.video_state)
+        self.studying, self.study_cancel, self.study_at = None, threading.Event(), 0.0
+        self.video_busy, self.video_last, self.fetching = "", "", None
         self.formulas = Formulas(load(FORMULA_FILE, {}))
         self.plays = Plays(load(PLAY_FILE, {}))
         self.closing, self.user, self.resting, self.doing = False, None, False, ""
@@ -411,6 +421,8 @@ class App(Panel):
             root.iconbitmap(str(HERE / "fatfish.ico"))
         self.make_vars()
         self.build()
+        if self.cfg["videos"]:
+            self.open_receiver()
         self.make_overlay()
         self.idle_text()
         for window in (root, self.overlay, self.grip):
@@ -574,6 +586,121 @@ class App(Panel):
         if everything or count:
             self.write(f"已清除 {count} 個暫存檔，釋放 {freed / 1e6:.1f} MB；設定和學習內容都保留")
 
+    def toggle_videos(self):
+        """影片學習是選用功能；沒有勾選時完全不接收。"""
+        self.cfg["videos"] = bool(self.accept_videos.get())
+        save(CONFIG_FILE, self.cfg)
+        if self.cfg["videos"]:
+            self.open_receiver()
+        else:
+            self.receiver.stop()
+            self.write("已停止接收影片")
+
+    def open_receiver(self):
+        try:
+            self.receiver.tidy()
+            self.receiver.start()
+            self.write("可以接收影片了，請在 Chrome 按大肥魚圖示")
+        except OSError as e:
+            self.cfg["videos"] = False
+            self.accept_videos.set(False)
+            self.write(f"無法接收影片：連接埠被其他程式使用（{e.strerror or e}）")
+
+    def video_state(self):
+        """回答擴充功能：能不能聽語音、正在做什麼。"""
+        waiting = len(self.receiver.waiting())
+        later = "停止操作遊戲後開始學習" if self.state == "running" else "馬上開始學習"
+        busy = self.video_busy or (f"排隊中：{waiting} 支影片，{later}" if waiting else "")
+        return {"version": VERSION, "speech": speech.ready(DATA / "speech"), "busy": busy, "last": self.video_last}
+
+    @staticmethod
+    def speech_ready():
+        return speech.ready(DATA / "speech")
+
+    def get_speech(self):
+        """下載語音模型，只需要一次。"""
+        if self.fetching and self.fetching.is_alive():
+            return
+        self.write("開始下載語音模型，約 160 MB")
+
+        def work():
+            shown = [0.0]
+
+            def tell(text):
+                if time.time() - shown[0] > 5:
+                    shown[0] = time.time()
+                    self.messages.append(("log", text, 0))
+            try:
+                speech.download(DATA / "speech", tell, lambda: self.closing)
+                note = "語音模型已安裝，可以聽影片的語音了"
+            except (OSError, ValueError, tarfile.TarError) as e:
+                note = f"語音模型下載失敗：{e}"
+            self.messages.append(("speech", note, 0))
+        self.fetching = threading.Thread(target=work, daemon=True)
+        self.fetching.start()
+        self.show_speech()
+
+    def study(self):
+        """沒有在操作遊戲時，才學習收到的影片。"""
+        if (self.state != "idle" or self.updating or self.closing or time.time() < self.study_at or
+                (self.studying and self.studying.is_alive()) or (self.worker and self.worker.is_alive())):
+            return
+        self.study_at = time.time() + 2
+        waiting = self.receiver.waiting() if self.cfg["videos"] else []
+        if waiting:
+            self.study_cancel = threading.Event()
+            self.studying = threading.Thread(target=self.study_work, args=(waiting[0], self.study_cancel), daemon=True)
+            self.studying.start()
+
+    def study_work(self, folder, cancel):
+        def log(text):
+            self.messages.append(("log", text, 0))
+
+        def tell(text):
+            self.video_busy = f"學習中：{text}"
+
+        def check():
+            if cancel.is_set():
+                raise videos.Stopped
+
+        def ask(system, user, schema):
+            def live(text):
+                pass
+            live.limit = 240
+            return ask_ollama(self.cfg["model"], system, user, schema, live, cancel, self.cfg["num_ctx"])
+        try:
+            title = json.loads((folder / "video.json").read_text(encoding="utf-8"))["title"]
+            log(f"開始學習影片「{title}」")
+            ears = speech.Ears(DATA / "speech") if speech.ready(DATA / "speech") else None
+            video = videos.study(folder, self.reader, ears, ask, real_ctx(self.cfg["num_ctx"]), tell, check)
+            if video["notes"]:
+                videos.add(self.library, video)
+                save(VIDEO_FILE, self.library)
+                aim = {"money": "刷錢", "clear": "通關", "both": "刷錢和通關"}[video["aim"]]
+                self.video_last = f"學會「{title}」：{len(video['notes'])} 條心得，用在{video['theme'] or '所有主題'}的{aim}"
+                log(self.video_last)
+                for note in video["notes"]:
+                    log(f"・{note}")
+            else:
+                self.video_last = f"「{title}」沒有學到集成戰略的內容"
+                log(self.video_last)
+            videos.done(folder)
+        except (videos.Stopped, Finished) as e:
+            if isinstance(e, videos.Stopped) or cancel.is_set():
+                log("先放下影片，停止操作後再繼續學")
+            else:  # 例如還沒下載模型
+                log(f"影片還沒學：{e}")
+                self.study_at = time.time() + 300
+        except Handback as e:
+            log(f"影片還沒學，5 分鐘後再試：{e}")
+            self.study_at = time.time() + 300
+        except Exception as e:  # 內容有問題就跳過，避免一直重試
+            self.video_last = f"影片學習失敗：{type(e).__name__}: {e}"
+            log(self.video_last)
+            videos.done(folder)
+        finally:
+            self.video_busy = ""
+
     def toggle_see(self):
         """可以在操作途中開關。"""
         self.cfg["see"] = bool(self.see.get())
@@ -680,6 +807,9 @@ class App(Panel):
                    (d["method"] or "還沒有方法，完成 3 輪後會自動整理"))
         for kind, options in self.plays.table(self.cfg["theme"], self.cfg["mode"]).items():
             self.write(f"{kind}：" + "；".join(f"{o} {v}" for o, v in options.items()))
+        for v in self.library:
+            if v["theme"] in (self.cfg["theme"], ""):
+                self.write(f"影片「{v['title']}」：" + "；".join(v["notes"]))
 
     def show_learned(self):
         steps, battles = self.formulas.count(self.cfg["theme"])
@@ -759,7 +889,7 @@ class App(Panel):
     def show_settings(self):
         """讓畫面上的選項和設定一致。"""
         for name in ("theme", "mode", "idle_mode", "hotkey", "like", "dislike",
-                     "auto_clean", "see", "pause_think", "fast", "battle_self"):
+                     "auto_clean", "see", "pause_think", "fast", "battle_self"):  # 影片學習另外處理
             getattr(self, name).set(self.cfg[name])
         for var, options, value, normal in ((self.limit, TIMES, self.cfg["max_minutes"], "3 小時"),
                                             (self.memory, MEMORY, self.cfg["num_ctx"], "4096（預設）"),
@@ -836,9 +966,13 @@ class App(Panel):
                     return self.root.after(30, self.tick)
                 self.updating = False
                 self.update_button.config(state="normal")
+            elif kind == "speech":
+                self.write(value)
+                self.show_speech()
             elif kind == "learned":
                 self.write(value)
                 self.show_learned()
+        self.study()
         self.root.after(30, self.tick)
 
     def finish(self, reason):
@@ -876,10 +1010,21 @@ class App(Panel):
             d.destroy()
             self.delete_learned(everything)
         Tile(row, skin, "取消", d.destroy, 90).pack(side="left")
+        Tile(row, skin, "只刪影片心得", self.only_videos(d), 130).pack(side="left", padx=(skin.px(8), 0))
         Tile(row, skin, "只刪這個主題", lambda: choose(False), 130).pack(side="left", padx=skin.px(8))
         Tile(row, skin, "全部刪除", lambda: choose(True), 110, kind="danger").pack(side="left")
         self.dark_title(d)
         d.grab_set()
+
+    def only_videos(self, dialog):
+        def delete():
+            dialog.destroy()
+            (DATA / "backup").mkdir(parents=True, exist_ok=True)
+            save(DATA / "backup" / VIDEO_FILE.name, self.library)
+            self.library.clear()
+            save(VIDEO_FILE, self.library)
+            self.write("已刪除全部影片心得，其他學習紀錄都保留")
+        return delete
 
     def delete_learned(self, everything):
         self.learn_cancel.set()  # 背景還在整理經驗的話先放棄，避免刪完又寫回來
@@ -888,19 +1033,22 @@ class App(Panel):
         backup = DATA / "backup"
         backup.mkdir(parents=True, exist_ok=True)
         for path, data in ((FORMULA_FILE, self.formulas.data), (PLAY_FILE, self.plays.data),
-                           (LESSON_FILE, self.lessons)):
+                           (LESSON_FILE, self.lessons), (VIDEO_FILE, self.library)):
             save(backup / path.name, data)
         if everything:
             self.formulas.data.clear()
             self.plays.data.clear()
             self.lessons = []
+            self.library.clear()
             LOG_FILE.unlink(missing_ok=True)
         else:
             self.formulas.data.pop(self.cfg["theme"], None)
             self.plays.data.pop(self.cfg["theme"], None)
+            self.library[:] = [v for v in self.library if v["theme"] != self.cfg["theme"]]
         save(FORMULA_FILE, self.formulas.data)
         save(PLAY_FILE, self.plays.data)
         save(LESSON_FILE, self.lessons)
+        save(VIDEO_FILE, self.library)
         self.show_learned()
         self.write("已刪除" + ("全部學習紀錄" if everything else f"「{self.cfg['theme']}」的學習紀錄") +
                    f"，備份在 {backup}")
@@ -962,6 +1110,7 @@ class App(Panel):
     def start(self):
         self.warn_memory()
         self.learn_cancel.set()  # 還在整理上次的經驗就先放棄，優先開始
+        self.study_cancel.set()
         self.learn_cancel = threading.Event()
         self.state, self.stop = "running", threading.Event()
         self.round += 1
@@ -1020,6 +1169,7 @@ class App(Panel):
                           self.lessons, self.formulas, stop, self.plays,
                           partial(post, "log"), partial(post, "think"),
                           scan=scan, peek=lambda: eyes.frame, show=show, keep_shot=keep_shot, busy=self.user.busy if self.user else lambda: False)
+            agent.video_notes = videos.notes_for(self.library, self.cfg["theme"], "money" if self.cfg["mode"] == "money" else "clear")
             if not stop.is_set():
                 self.agent = agent
             try:
@@ -1050,12 +1200,14 @@ class App(Panel):
     def close(self):
         self.stop.set()
         self.learn_cancel.set()
+        self.study_cancel.set()
         if self.closing:
             return
         self.closing = True
         self.show_overlay("")
         if self.worker:
             self.worker.join(4)  # 讓學到的東西先存檔
+        self.receiver.stop()
         self.root.destroy()
 
 

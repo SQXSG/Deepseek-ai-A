@@ -1313,6 +1313,96 @@ assert hk.problem("like", ord("K"), used) == hk.problem("like", 0x78, used) == "
 assert "英文字母" in hk.problem("like", 0xBA, used)
 assert set(hk.HOTKEYS.values()) <= set(hk.WATCHED) and set(b.KEYS.values()) <= set(hk.WATCHED)
 
+# 影片學習：只接受自己的擴充功能，收到後整理成心得
+import http.client
+import receiver
+import speech
+import videos
+import numpy as np
+from types import SimpleNamespace
+box = receiver.Receiver(__import__("pathlib").Path(__import__("tempfile").mkdtemp()), lambda: {"speech": True}, port=0)
+box.start()
+
+
+def send(path, data, origin=receiver.EXTENSION, host=None):
+    link = http.client.HTTPConnection("127.0.0.1", box.port, timeout=5)
+    body = b.json.dumps(data).encode()
+    link.putrequest("POST", path, skip_host=True)
+    for k, v in {"Host": host or f"127.0.0.1:{box.port}", "Origin": origin, "Content-Length": len(body)}.items():
+        link.putheader(k, str(v))
+    link.endheaders(body)
+    r = link.getresponse()
+    return r.status, b.json.loads(r.read())
+
+
+U = "https://www.youtube.com/watch?v=abcdefg1234"
+assert send("/status", {}) == (200, {"speech": True})
+assert send("/status", {}, origin="https://evil.example")[0] == 403 and send("/status", {}, origin="null")[0] == 403
+assert send("/status", {}, host="evil.example")[0] == 403
+for bad in ("http://localhost/x", "https://www.youtube.com.evil.example/watch?v=abcdefg", U + "/../x", "file:///c:/x"):
+    assert send("/open", {"url": bad})[0] == 400, bad
+b64 = lambda raw: b.base64.b64encode(raw).decode()
+code, got = send("/open", {"url": U, "title": "界園攻略", "desc": "明日方舟 集成戰略", "subs": [{"t": 3, "text": "先選指揮分隊"}]})
+loud = (np.sin(np.arange(16000 * 10) * .2) * 9000).astype("<i2").tobytes()
+assert send("/part", {"id": got["id"], "t": 30, "rate": .5, "pcm": b64(loud)})[0] == 200
+assert send("/part", {"id": got["id"], "t": 35, "rate": .5, "pcm": b64(loud)})[0] == 200
+pic = __import__("io").BytesIO()
+P.new("RGB", (640, 360), "white").save(pic, "JPEG")
+for t in (10, 12):
+    assert send("/frame", {"id": got["id"], "t": t, "jpeg": b64(pic.getvalue())})[0] == 200
+assert send("/part", {"id": "../../x", "t": 1, "rate": 1, "pcm": ""})[0] == 400
+assert not box.waiting() and send("/close", {"id": got["id"]})[0] == 200 and len(box.waiting()) == 1
+assert send("/open", {"url": U})[0] == 200  # 沒傳完的會在下次啟動時清掉
+box.tidy()
+assert len(box.waiting()) == 1
+asked = []
+
+
+def teach(system, user, schema):
+    asked.append(b.json.loads(user))
+    return {"related": True, "aim": "clear", "notes": ["指揮分隊開局，先拿輔助招募券找電弧", "一層先去商店"]}
+
+
+words = iter([["選擇分隊", "指揮分隊", "12"], ["選擇分隊", "初始招募"]])
+ears = SimpleNamespace(hear=lambda x: f"聽到{len(x) // 16000}秒")
+v = videos.study(box.waiting()[0], lambda im: [it(t) for t in next(words)], ears, teach, 4096)
+L = asked[0]["lines"]
+assert L[0] == "0:03 說：先選指揮分隊" and "0:10 畫面：" in L[1] and "12" not in L[1].split("：")[1] and L[2] == "0:12 畫面：初始招募", L
+assert L[3].startswith("0:30 說：聽到") and v["theme"] == "歲的界園志異" and v["aim"] == "clear" and len(v["notes"]) == 2, (L, v)
+lib = []
+videos.add(lib, v)
+videos.add(lib, {**v, "notes": ["換成新的"]})
+assert len(lib) == 1 and videos.notes_for(lib, TH, "clear") == ["換成新的"]
+assert videos.notes_for(lib, TH, "money") == [] == videos.notes_for(lib, "水月與深藍之樹", "clear")  # 目標與主題都分開
+other = videos.study(box.waiting()[0], lambda im: [], None, lambda *x: {"related": False, "aim": "both", "notes": ["抽獎"]}, 4096)
+assert other["notes"] == []  # 無關的影片不學
+long_talk = [f"{i}:00 說：" + "很長的內容" * 20 for i in range(80)]
+assert all(b.tokens("".join(x)) < 2100 for x in videos.chunks(long_talk, 2000)) and sum(map(len, videos.chunks(long_talk, 2000))) == 80
+
+
+def halt_now():
+    raise videos.Stopped
+
+
+try:
+    videos.study(box.waiting()[0], lambda im: [], ears, teach, 4096, check=halt_now)
+    assert False
+except videos.Stopped:
+    assert len(box.waiting()) == 1  # 玩家要操作時先放下，影片還在
+videos.done(box.waiting()[0])
+assert not box.waiting()
+box.stop()
+# 心得會用在選擇的時候；挑和畫面有關的
+a = agent(Win(Q, None, "q"), [])
+a.video_notes = ["商店先存錢", "指揮分隊開局最穩", "最新的"]
+assert a.hints([it("指揮分隊"), it("其他")]) == ["指揮分隊開局最穩"] and a.hints([it("無關畫面")]) == a.video_notes[:2]
+# 語音：靜音不辨識；長的會在安靜處切開
+quiet = np.zeros(16000 * 30, "float32")
+talk = np.sin(np.arange(16000 * 30) * .2) * 9000
+talk[16000 * 12:16000 * 13] = 0
+assert speech.pieces(quiet) == [] and abs(speech.pieces(talk)[1][0] / 16000 - 12.5) < .6
+assert speech.fbank(talk[:16000]).shape == (98, 80) and not speech.ready("/nowhere")
+
 # 投錢結果頁（玩家截圖）：背景會動，每次讀到的字都略有不同，只有 ✓ 能離開
 tick = {"text": "✓ 確認按鈕", "x": 1595, "y": 836, "w": 70, "h": 70}
 

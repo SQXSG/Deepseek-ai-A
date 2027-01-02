@@ -139,6 +139,25 @@ try:
     assert app.cfg["mode"] == "hard" and app.mode_cards["hard"]["kind"] == "pick"
     app.mode_cards["auto"].invoke()
     print("LOOK OK")
+    # 影片學習：選用，勾選後才接收；收到字幕後整理成心得
+    assert app.receiver.server is None and not app.cfg["videos"]
+    app.accept_videos.set(True)
+    app.toggle_videos()
+    assert app.receiver.server and app.speech_button["text"] == "下載語音模型"
+    opened = app.receiver.handle("/open", {"url": "https://www.youtube.com/watch?v=abcdefg1234", "title": "界園攻略",
+                                           "desc": "明日方舟", "subs": [{"t": 1, "text": "先選指揮分隊"}]})
+    app.receiver.handle("/close", opened)
+    real, fatfish.ask_ollama = fatfish.ask_ollama, lambda *x: {"related": True, "aim": "both", "notes": ["先選指揮分隊"]}
+    assert pump(lambda: app.library, 30), app.logbox.get("1.0", "end")
+    pump(lambda: False, 1)
+    fatfish.ask_ollama = real
+    assert app.library[0]["notes"] == ["先選指揮分隊"] and fatfish.VIDEO_FILE.exists() and not app.receiver.waiting()
+    assert "學會「界園攻略」" in app.video_state()["last"]
+    app.library.clear()
+    app.accept_videos.set(False)
+    app.toggle_videos()
+    assert app.receiver.server is None
+    print("VIDEO OK")
     app.show_tab("keys")
     # 自己輸入快捷鍵：真的按鍵；重複時顯示被誰使用，並繼續等
     app.root.deiconify()

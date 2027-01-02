@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>大肥魚影片學習</title>
+<style>
+:root{color-scheme:light dark;--bg:#f4f7ff;--ink:#17306e;--soft:#4a5c8f;--line:#a9bbef;--go:#3159e0;--bad:#b02a1d;--ok:#15703a}
+@media (prefers-color-scheme:dark){:root{--bg:#22252c;--ink:#e8ebf2;--soft:#b1b9ca;--line:#596175;--go:#3f66ea;--bad:#ff9a8d;--ok:#7bd79c}}
+body{margin:0;width:320px;padding:16px;box-sizing:border-box;background:var(--bg);color:var(--ink);font:14px/1.6 "Microsoft JhengHei UI","Noto Sans TC",sans-serif}
+header{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+h1{margin:0;font-size:17px}
+#title{font-weight:700;margin:0 0 12px;overflow-wrap:anywhere}
+label{display:flex;gap:8px;align-items:center;min-height:34px;padding:3px 0}select{min-height:34px;margin-left:auto;border:1px solid var(--line);border-radius:8px;background:transparent;color:inherit;font:inherit;padding:0 8px}option{color:#17306e;background:#fff}
+button.line{background:transparent;border:1px solid var(--line);color:inherit}[hidden]{display:none!important}
+input{width:18px;height:18px;flex:none;accent-color:var(--go)}
+button{width:100%;min-height:44px;margin-top:10px;border:0;border-radius:10px;background:var(--go);color:#fff;font:700 15px/1 inherit;font-family:inherit;cursor:pointer}
+button:disabled{background:var(--line);cursor:default}
+#state{margin:12px 0 0;color:var(--soft);overflow-wrap:anywhere}
+#state.bad{color:var(--bad)}#state.ok{color:var(--ok)}
+small{display:block;margin-top:10px;color:var(--soft)}
+</style>
+</head>
+<body>
+<header><img src="icon48.png" alt="" width="36" height="36"><h1>交給大肥魚學習</h1></header>
+<p id="title">讀取中…</p>
+<label><input type="radio" name="mode" value="auto" checked><span>自動：有字幕讀字幕，沒有就慢速播放，聽語音並看畫面</span></label>
+<label><input type="radio" name="mode" value="full"><span>完整：一律慢速播放，聽語音並看畫面</span></label>
+<label><input type="radio" name="mode" value="quick"><span>快速：只讀字幕和畫面，約 1 分鐘</span></label>
+<label>播放速度<select id="rate"><option value="0.5">0.5 倍</option><option value="0.75" selected>0.75 倍</option><option value="1">1 倍</option></select></label>
+<button id="go" disabled>開始學習</button>
+<button id="stop" class="line" hidden>停止，用目前的內容學習</button>
+<p id="state" role="status"></p>
+<small>慢速播放時請讓影片分頁留在最前面，可以把影片靜音。內容只會傳到你電腦上的大肥魚。</small>
+<script src="popup.js"></script>
+</body>
+</html>
