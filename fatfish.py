@@ -938,8 +938,15 @@ class App(Panel):
         Tile(row, skin, "不用", lambda: choose(False), 90).pack(side="left", padx=(0, skin.px(8)))
         Tile(row, skin, f"優先招募{star['show']}", lambda: choose(True), 170, kind="main").pack(side="left")
         self.dark_title(d)
+        self.over_window(d)
         d.grab_set()
         self.star_dialog = d
+
+    def over_window(self, d):
+        """對話框放在主視窗上，不然會跑到螢幕角落，看起來像當機。"""
+        d.update_idletasks()
+        r = self.root
+        d.geometry(f"+{r.winfo_rootx() + max(0, (r.winfo_width() - d.winfo_reqwidth()) // 2)}+{r.winfo_rooty() + self.skin.px(120)}")
 
     def video_guide(self):
         webbrowser.open(update.SITE + "#video")
@@ -1062,6 +1069,7 @@ class App(Panel):
         Tile(row, skin, "只刪這個主題", lambda: choose(False), 130).pack(side="left", padx=skin.px(8))
         Tile(row, skin, "全部刪除", lambda: choose(True), 110, kind="danger").pack(side="left")
         self.dark_title(d)
+        self.over_window(d)
         d.grab_set()
 
     def only_videos(self, dialog):

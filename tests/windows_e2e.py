@@ -151,6 +151,7 @@ try:
     app.change_theme()
     app.root.update()
     assert app.star_dialog.winfo_exists() and app.star_switch.text == "優先機械師"
+    assert app.root.winfo_rootx() <= app.star_dialog.winfo_rootx() < app.root.winfo_rootx() + app.root.winfo_width()
     app.star_dialog.winfo_children()[-1].winfo_children()[0].invoke()  # 不用
     assert app.cfg["picks"]["沉淪者的黑流樹海"]["star"] is False and not app.star_pick.get()
     app.theme.set("歲的界園志異")
