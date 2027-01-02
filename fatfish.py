@@ -1036,6 +1036,8 @@ class App(Panel):
                                         "end": reason, "log": agent.log}, ensure_ascii=False) + "\n")
             try:
                 agent.ask = partial(ask, cancel=learn_cancel)
+                if agent.sort_demos():
+                    save(FORMULA_FILE, self.formulas.data)
                 self.lessons = agent.learn()
                 save(LESSON_FILE, self.lessons)
                 post("learned", f"經驗已整理，目前有 {len(self.lessons)} 條")

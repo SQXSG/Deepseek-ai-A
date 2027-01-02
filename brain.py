@@ -895,6 +895,7 @@ class Agent:
         self.full_ctx = cfg.get("num_ctx") or 4096
         self.scouted, self.map_info, self.prepared = None, {}, False  # 出戰前：看過的關卡、地圖資訊、技能是否選好
         self.slots, self.find_ticks = slots, ticks
+        self.undecided, self.sorting = [], []
         self.weak, self.here = False, 0  # 上次只差一段字；在同一個畫面停留幾步
         self.dims, self.show, self.mark = dims, show, None  # 灰暗判斷；給玩家看的畫面；上次點的位置
         self.latest, self.votes, self.sig, self.battle_score = None, [], [], 0
@@ -1550,7 +1551,7 @@ class Agent:
             self.sorting.append(worker)
             worker.start()
 
-    def judge_demo(self, run):
+    def judge_demo(self, run, late=False):
         def live(text):
             pass
         live.limit = 60
@@ -1561,8 +1562,18 @@ class Agent:
                 AIM_SCHEMA, live)
             aim = reply["aim"] if reply["aim"] in ("money", "clear") else "?"
             self.keep_demo(run, aim, str(reply.get("reason", ""))[:40])
-        except Exception:  # 模型沒開或玩家停止：先放著，不要猜
-            self.keep_demo(run, "?", "沒有判斷結果")
+        except Exception:  # 模型沒開：先放著，不要猜
+            if self.stop.is_set() and not late:
+                self.undecided.append(run)  # 判斷到一半被停止，停止後再補
+            else:
+                self.keep_demo(run, "?", "沒有判斷結果")
+
+    def sort_demos(self):
+        """停止之後，補判斷還沒分類的示範。"""
+        runs, self.undecided = self.undecided, []
+        for run in runs:
+            self.judge_demo(run, late=True)
+        return len(runs)
 
     def keep_demo(self, run, aim, why):
         for sig, last, do in run["steps"]:

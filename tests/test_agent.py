@@ -208,6 +208,8 @@ def demo(f, *runs, replies=()):
     left = list(replies)
     a.ask = lambda m, s, u, c, live=None: a.told.append(b.json.loads(u)) or left.pop(0)
     a.run()
+    a.waiting = len(a.undecided)
+    a.sort_demos()  # 停止時還沒判斷完的，停止後補
     return a
 
 
@@ -226,6 +228,22 @@ assert f.find(TH, "hard", sig, "", set())["do"] == f.find(TH, "auto", sig, "", s
 g = b.Formulas()
 demo(g, (hi, 3, "over"))
 assert g.find(TH, "money", sig, "", set()) is None  # 只示範過通關時，刷錢不會借用
+# 剛玩完就按停止：判斷被中斷，停止後補判斷
+g = b.Formulas()
+a = agent(Win({"q": home}, None, "q"), [], mode="watch", formulas=g)
+run = {**a.new_demo(), "quit": True, "steps": [(sig, "", {"text": "难度零"})], "battles": [("AAAA", [], "")] * 2}
+
+
+def cut(*x):
+    a.stop.set()
+    raise b.Finished("玩家停止")
+
+
+a.ask = cut
+a.judge_demo(run)
+assert a.undecided == [run] and not picked(g, "?")
+a.ask = lambda *x: {"reason": "很快退出", "aim": "money"}
+assert a.sort_demos() == 1 and "难度零" in picked(g, "money") and not a.undecided
 # 打了幾場才退出：請 DeepSeek 判斷；沒有回答就放在未分類
 g = b.Formulas()
 a = demo(g, (lo, 2, "quit"), replies=[{"reason": "很快就退出", "aim": "money"}])

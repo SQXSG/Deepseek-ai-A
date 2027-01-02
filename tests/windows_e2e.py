@@ -204,10 +204,10 @@ try:
     player.click(found[0]["x"], found[0]["y"])
     pump(lambda: False, 6)
     threading.Thread(target=player.drag, args=([0.77, 0.72], [0.48, 0.46], 0.5)).start()
-    assert pump(lambda: app.formulas.count(app.cfg["theme"]) == (1, 1), 30), \
-        app.formulas.count(app.cfg["theme"])
+    assert pump(lambda: len(app.agent.demo["steps"]) == len(app.agent.demo["battles"]) == 1, 30), app.agent.demo
     app.stop.set()
     assert pump(lambda: app.state == "idle", 60), app.state
+    assert app.formulas.count(app.cfg["theme"]) == (1, 1), app.formulas.count(app.cfg["theme"])
     assert one.read_text().split() == ["start", "deploy"], one.read_text()
     assert not asked, "watch mode asked the model to act"
     game.kill()
