@@ -520,7 +520,7 @@ class Panel:
         self.show_speech()
         for group in ((("儲存設定", self.save_settings, "plain"), ("查看目前方法", self.show_method, "plain"), ("遊戲位置", self.choose_game, "plain"), ("擴充功能教學", self.video_guide, "plain")),
                       (("打開資料夾", self.open_folder, "plain"), ("清除暫存", lambda: self.clean_cache(True), "plain"),
-                       ("一鍵刪除學習", self.ask_delete, "danger"))):
+                       ("一鍵刪除學習", self.ask_delete, "danger"), ("擴充功能資料夾", self.show_addon, "plain"))):
             row = self.frame(page)
             row.pack(fill="x", pady=(px(10), 0))
             for title, command, kind in group:

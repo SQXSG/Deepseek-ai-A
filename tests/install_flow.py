@@ -73,6 +73,10 @@ texts()
 link = Path(os.environ["USERPROFILE"]) / "Desktop" / "大肥魚.lnk"
 if not link.exists() or link.stat().st_size == 0:
     fail("desktop shortcut missing")
+addon = link.parent / "大肥魚擴充功能"
+if not wait(lambda: {p.name for p in addon.glob("*")} == {p.name for p in Path("extension").iterdir()}, 20):
+    fail("extension folder missing on the desktop")
+print("EXTENSION ON DESKTOP OK")
 subprocess.run(["taskkill", "/f", "/im", "Fatfish.exe"], check=True)
 time.sleep(2)
 os.startfile(link)

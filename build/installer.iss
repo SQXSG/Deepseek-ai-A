@@ -76,6 +76,17 @@ Source: "..\dist\Fatfish\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdi
 Type: filesandordirs; Name: "{localappdata}\Fatfish\.venv"
 Type: filesandordirs; Name: "{app}\_internal"
 
+[UninstallDelete]
+; 只刪除大肥魚放在桌面的擴充功能檔案
+Type: files; Name: "{userdesktop}\大肥魚擴充功能\icon128.png"
+Type: files; Name: "{userdesktop}\大肥魚擴充功能\icon48.png"
+Type: files; Name: "{userdesktop}\大肥魚擴充功能\manifest.json"
+Type: files; Name: "{userdesktop}\大肥魚擴充功能\popup.html"
+Type: files; Name: "{userdesktop}\大肥魚擴充功能\popup.js"
+Type: files; Name: "{userdesktop}\大肥魚擴充功能\reader.js"
+Type: files; Name: "{userdesktop}\大肥魚擴充功能\worker.js"
+Type: dirifempty; Name: "{userdesktop}\大肥魚擴充功能"
+
 [Icons]
 Name: "{userdesktop}\大肥魚"; Filename: "{app}\Fatfish.exe"; WorkingDir: "{app}"
 Name: "{userprograms}\大肥魚"; Filename: "{app}\Fatfish.exe"; WorkingDir: "{app}"

@@ -11,6 +11,7 @@ from datetime import datetime
 from functools import partial
 from pathlib import Path
 
+import addon
 import cache
 import checks
 import hotkeys
@@ -50,6 +51,7 @@ DEFAULTS = {
     "idle_mode": "wait",  # 玩家操作時：wait 等待，learn 順便學習
     "num_ctx": 4096,  # 記憶長度
     "videos": False,  # 接收 Chrome 擴充功能送來的影片
+    "addon": False,  # 擴充功能資料夾已經放到桌面過
     "picks": {},  # 每個主題指定的分隊、招募組合、要不要優先招募特勤幹員
     "fps": 0,  # 背景每秒看幾次畫面；0 是自動
     "auto_clean": True,  # 自動清除暫存
@@ -430,6 +432,7 @@ class App(Panel):
         for window in (root, self.overlay, self.grip):
             window.protocol("WM_DELETE_WINDOW", self.close)
         root.after(30, self.tick)
+        root.after(1500, self.place_addon)
         if self.cfg["auto_clean"]:
             root.after(3000, self.clean_cache)
         threading.Thread(target=self.watch, daemon=True).start()
@@ -947,6 +950,28 @@ class App(Panel):
         d.update_idletasks()
         r = self.root
         d.geometry(f"+{r.winfo_rootx() + max(0, (r.winfo_width() - d.winfo_reqwidth()) // 2)}+{r.winfo_rooty() + self.skin.px(120)}")
+
+    def place_addon(self):
+        """第一次打開時放到桌面。之後資料夾還在才更新內容，使用者刪掉就不再放。"""
+        try:
+            if not self.cfg["addon"] or addon.folder().exists():
+                addon.put()
+            if not self.cfg["addon"]:
+                self.cfg["addon"] = True
+                save(CONFIG_FILE, self.cfg)
+                self.write(f"Chrome 擴充功能已放到桌面：「{addon.NAME}」資料夾")
+        except OSError as e:
+            self.write(f"擴充功能沒有放到桌面：{e}")
+
+    def show_addon(self):
+        """進階分頁的按鈕：桌面沒有就放回去，再打開檔案總管指給使用者看。"""
+        try:
+            path = addon.put()
+        except OSError as e:
+            self.write(f"擴充功能沒有放到桌面：{e}")
+            return
+        self.write(f"擴充功能在桌面的「{addon.NAME}」資料夾")
+        subprocess.Popen(f'explorer /select,"{path}"')
 
     def video_guide(self):
         webbrowser.open(update.SITE + "#video")

@@ -169,6 +169,23 @@ try:
     app.root.iconify()
     app.root.update()
     print("PICKS OK")
+    # 擴充功能：第一次自動放到桌面；內容舊了會更新；刪掉後不再自動出現，按按鈕才放回來
+    import shutil
+    place = fatfish.addon.folder()
+    assert pump(lambda: app.cfg["addon"], 10) and (place / "manifest.json").exists(), place
+    (place / "popup.js").write_text("old")
+    app.place_addon()
+    assert (place / "popup.js").read_bytes() == Path("extension/popup.js").read_bytes()
+    shutil.rmtree(place)
+    app.place_addon()
+    assert not place.exists()
+    opened = []
+    popen, fatfish.subprocess.Popen = fatfish.subprocess.Popen, opened.append
+    app.show_addon()
+    fatfish.subprocess.Popen = popen
+    assert (place / "manifest.json").exists() and "/select," in opened[0]
+    shutil.rmtree(place)
+    print("ADDON OK")
     # 影片學習：選用，勾選後才接收；收到字幕後整理成心得
     assert app.receiver.server is None and not app.cfg["videos"]
     app.accept_videos.set(True)

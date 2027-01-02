@@ -34,7 +34,7 @@ jobs:
         timeout-minutes: 10
         run: python tests/windows_e2e.py
       - name: Build app
-        run: pyinstaller --noconfirm --windowed --name Fatfish --icon fatfish.ico --add-data "fatfish.ico;." --collect-all rapidocr fatfish.py
+        run: pyinstaller --noconfirm --windowed --name Fatfish --icon fatfish.ico --add-data "fatfish.ico;." --add-data "extension;extension" --collect-all rapidocr fatfish.py
       - name: Build installer
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
