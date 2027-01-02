@@ -11,7 +11,7 @@ from pathlib import Path
 RATE = 16000
 URL = ("https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
        "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2")
-SHA256 = "待填"
+SHA256 = "7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e"
 FILES = ("model.int8.onnx", "tokens.txt")
 
 
